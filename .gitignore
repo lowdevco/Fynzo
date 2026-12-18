@@ -1,0 +1,37 @@
+# Gradle
+.gradle/
+build/
+**/build/
+.kotlin/
+
+# Local machine config (SDK path, etc.)
+local.properties
+
+# IDE (Android Studio / IntelliJ)
+.idea/
+*.iml
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Release signing — never commit keys
+*.jks
+*.keystore
+keystore.properties
+
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+
+# Logs / OS junk
+*.log
+.DS_Store
+Thumbs.db
+
+# Tooling
+graphify-out/
+.claude/settings.local.json
