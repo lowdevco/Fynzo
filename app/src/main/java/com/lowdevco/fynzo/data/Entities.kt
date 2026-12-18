@@ -96,6 +96,16 @@ data class Subscription(
     val deletedAt: Long? = null,
 )
 
+/** A transaction plus the names the list needs. */
+data class TxnRow(
+    @Embedded val txn: Txn,
+    val accountName: String,
+    val currency: String,
+    val toAccountName: String?,
+    val categoryName: String?,
+    val categoryColor: Int?,
+)
+
 data class AccountWithBalance(
     @Embedded val account: Account,
     val balance: Long,

@@ -118,7 +118,7 @@ fun CategoriesScreen(vm: CategoriesViewModel = viewModel(factory = CategoriesVie
 }
 
 @Composable
-private fun ColorDot(color: Int, modifier: Modifier = Modifier) {
+fun ColorDot(color: Int, modifier: Modifier = Modifier) {
     Box(modifier.size(24.dp).clip(CircleShape).background(Color(color)))
 }
 

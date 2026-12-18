@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -26,6 +27,7 @@ import androidx.navigation.compose.rememberNavController
 import com.lowdevco.fynzo.ui.accounts.AccountsScreen
 import com.lowdevco.fynzo.ui.categories.CategoriesScreen
 import com.lowdevco.fynzo.ui.theme.FynzoTheme
+import com.lowdevco.fynzo.ui.transactions.TransactionsScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,8 +38,9 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
+    TRANSACTIONS("transactions", "Transactions", Icons.AutoMirrored.Filled.List),
     ACCOUNTS("accounts", "Accounts", Icons.Filled.AccountBox),
-    CATEGORIES("categories", "Categories", Icons.AutoMirrored.Filled.List),
+    CATEGORIES("categories", "Categories", Icons.Filled.Star),
 }
 
 @Composable
@@ -66,9 +69,10 @@ private fun FynzoNav() {
     ) { padding ->
         NavHost(
             navController = nav,
-            startDestination = Tab.ACCOUNTS.route,
+            startDestination = Tab.TRANSACTIONS.route,
             modifier = Modifier.padding(padding).consumeWindowInsets(padding),
         ) {
+            composable(Tab.TRANSACTIONS.route) { TransactionsScreen() }
             composable(Tab.ACCOUNTS.route) { AccountsScreen() }
             composable(Tab.CATEGORIES.route) { CategoriesScreen() }
         }

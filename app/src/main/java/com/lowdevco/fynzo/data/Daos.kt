@@ -74,6 +74,24 @@ interface CategoryDao {
 
 @Dao
 interface TxnDao {
+    /** Transactions between two epoch days, newest first. Null filters mean "all". */
+    @Query(
+        """
+        SELECT t.*, a.name AS accountName, a.currency AS currency, ta.name AS toAccountName,
+               c.name AS categoryName, c.color AS categoryColor
+        FROM transactions t
+        JOIN accounts a ON a.id = t.accountId
+        LEFT JOIN accounts ta ON ta.id = t.toAccountId
+        LEFT JOIN categories c ON c.id = t.categoryId AND c.deletedAt IS NULL
+        WHERE t.deletedAt IS NULL
+          AND t.date BETWEEN :fromDay AND :toDay
+          AND (:accountId IS NULL OR t.accountId = :accountId OR t.toAccountId = :accountId)
+          AND (:categoryId IS NULL OR t.categoryId = :categoryId)
+        ORDER BY t.date DESC, t.createdAt DESC
+        """
+    )
+    fun observe(fromDay: Long, toDay: Long, accountId: String?, categoryId: String?): Flow<List<TxnRow>>
+
     @Upsert
     suspend fun upsert(txn: Txn)
 
