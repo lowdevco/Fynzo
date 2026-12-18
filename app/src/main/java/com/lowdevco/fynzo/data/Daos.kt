@@ -8,7 +8,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface AccountDao {
-    // Balance is calculated, never stored: opening + income - expense - transfers out + transfers in.
+    // Balance is calculated, never stored: opening + income - expense - transfers out + transfers in
+    // + money borrowed - money lent, and the reverse for repayments.
     @Query(
         """
         SELECT a.*, a.openingBalance
@@ -16,6 +17,11 @@ interface AccountDao {
                         FROM transactions t WHERE t.accountId = a.id AND t.deletedAt IS NULL), 0)
             + COALESCE((SELECT SUM(t.amount) FROM transactions t
                         WHERE t.toAccountId = a.id AND t.type = 'TRANSFER' AND t.deletedAt IS NULL), 0)
+            + COALESCE((SELECT SUM(CASE WHEN d.direction = 'BORROWED' THEN d.amount ELSE -d.amount END)
+                        FROM debts d WHERE d.accountId = a.id AND d.deletedAt IS NULL), 0)
+            + COALESCE((SELECT SUM(CASE WHEN d.direction = 'LENT' THEN p.amount ELSE -p.amount END)
+                        FROM debt_payments p JOIN debts d ON d.id = p.debtId
+                        WHERE p.accountId = a.id AND p.deletedAt IS NULL AND d.deletedAt IS NULL), 0)
             AS balance
         FROM accounts a
         WHERE a.deletedAt IS NULL
@@ -35,6 +41,37 @@ interface AccountDao {
            WHERE (accountId = :id OR toAccountId = :id) AND deletedAt IS NULL"""
     )
     suspend fun softDeleteTxns(id: String, time: Long)
+
+    @Upsert
+    suspend fun upsertTxn(txn: Txn)
+
+    /** New FD: paid from [from] (a transfer on the start date) or, without one, money from outside Fynzo. */
+    @Transaction
+    suspend fun createFd(fd: Account, amount: Long, from: String?) {
+        upsert(fd.copy(openingBalance = if (from == null) amount else 0))
+        if (from != null) {
+            upsertTxn(Txn(accountId = from, toAccountId = fd.id, amount = amount, type = TxnType.TRANSFER, date = fd.startDate ?: (now() / 86_400_000), note = "New FD"))
+        }
+    }
+
+    /**
+     * Closes an FD holding [balance]: what the bank paid above it is interest (income), less is an
+     * early-closure penalty (expense). Then all of [received] moves to [to], leaving the FD at zero.
+     */
+    @Transaction
+    suspend fun closeFd(fdId: String, balance: Long, received: Long, to: String, date: Long) {
+        val diff = received - balance
+        if (diff != 0L) {
+            upsertTxn(
+                Txn(
+                    accountId = fdId, amount = kotlin.math.abs(diff), date = date,
+                    type = if (diff > 0) TxnType.INCOME else TxnType.EXPENSE,
+                    note = if (diff > 0) "FD interest" else "FD early closure penalty",
+                )
+            )
+        }
+        upsertTxn(Txn(accountId = fdId, toAccountId = to, amount = received, type = TxnType.TRANSFER, date = date, note = "FD closed"))
+    }
 
     /** Deletes the account and every transaction in or out of it. */
     @Transaction
@@ -74,6 +111,17 @@ interface CategoryDao {
 
 @Dao
 interface TxnDao {
+    /** Every live transaction in or out of an FD, for interest estimates. */
+    @Query(
+        """SELECT DISTINCT t.* FROM transactions t JOIN accounts a ON a.id = t.accountId OR a.id = t.toAccountId
+           WHERE a.type = 'FD' AND t.deletedAt IS NULL AND a.deletedAt IS NULL"""
+    )
+    fun observeFdFlows(): Flow<List<Txn>>
+
+    /** The newest transaction of [type], used to pre-fill the add form. */
+    @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND type = :type ORDER BY createdAt DESC LIMIT 1")
+    fun observeLatest(type: TxnType): Flow<Txn?>
+
     /** Transactions between two epoch days, newest first. Null filters mean "all". */
     @Query(
         """
@@ -96,5 +144,187 @@ interface TxnDao {
     suspend fun upsert(txn: Txn)
 
     @Query("UPDATE transactions SET deletedAt = :time, updatedAt = :time WHERE id = :id")
+    suspend fun softDelete(id: String, time: Long = now())
+}
+
+@Dao
+interface BudgetDao {
+    /** Budgets for a month ("yyyy-MM") with what was spent in that category between the two epoch days. */
+    @Query(
+        """
+        SELECT b.*, c.name AS categoryName, c.color AS categoryColor,
+            COALESCE((SELECT SUM(t.amount) FROM transactions t
+                      WHERE t.categoryId = b.categoryId AND t.type = 'EXPENSE' AND t.deletedAt IS NULL
+                        AND t.date BETWEEN :fromDay AND :toDay), 0) AS spent
+        FROM budgets b
+        JOIN categories c ON c.id = b.categoryId AND c.deletedAt IS NULL
+        WHERE b.month = :month AND b.deletedAt IS NULL
+        ORDER BY c.name COLLATE NOCASE
+        """
+    )
+    fun observe(month: String, fromDay: Long, toDay: Long): Flow<List<BudgetRow>>
+
+    @Query("SELECT * FROM budgets WHERE month = :month AND deletedAt IS NULL")
+    suspend fun forMonth(month: String): List<Budget>
+
+    @Query("SELECT * FROM budgets WHERE categoryId = :categoryId AND month = :month")
+    suspend fun find(categoryId: String, month: String): Budget?
+
+    @Upsert
+    suspend fun upsert(budget: Budget)
+
+    @Query("UPDATE budgets SET deletedAt = :time, updatedAt = :time WHERE id = :id")
+    suspend fun softDelete(id: String, time: Long = now())
+
+    /**
+     * Saves a budget. A category has one row per month (unique index), so an earlier,
+     * possibly deleted, row for the same category and month is reused instead of clashing.
+     */
+    @Transaction
+    suspend fun save(budget: Budget) {
+        val existing = find(budget.categoryId, budget.month)
+        upsert(budget.copy(id = existing?.id ?: budget.id, deletedAt = null, updatedAt = now()))
+    }
+
+    /** Copies every budget of [from] into [to], keeping budgets [to] already has. */
+    @Transaction
+    suspend fun copyMonth(from: String, to: String) {
+        val taken = forMonth(to).map { it.categoryId }.toSet()
+        forMonth(from).filter { it.categoryId !in taken }
+            .forEach { save(Budget(categoryId = it.categoryId, amount = it.amount, month = to)) }
+    }
+}
+
+
+@Dao
+interface SubscriptionDao {
+    @Query("SELECT * FROM subscriptions WHERE deletedAt IS NULL ORDER BY nextDueDate, name COLLATE NOCASE")
+    fun observeAll(): Flow<List<Subscription>>
+
+    @Query(
+        """SELECT * FROM subscriptions WHERE deletedAt IS NULL AND (remaining IS NULL OR remaining > 0)
+           AND nextDueDate BETWEEN :fromDay AND :toDay ORDER BY nextDueDate"""
+    )
+    suspend fun dueBetween(fromDay: Long, toDay: Long): List<Subscription>
+
+    @Query(
+        """SELECT * FROM subscriptions WHERE deletedAt IS NULL AND autoAdd = 1
+           AND (remaining IS NULL OR remaining > 0) AND nextDueDate <= :today"""
+    )
+    suspend fun autoAddDue(today: Long): List<Subscription>
+
+    @Upsert
+    suspend fun upsert(subscription: Subscription)
+
+    @Upsert
+    suspend fun upsertTxn(txn: Txn)
+
+    @Query("SELECT id FROM categories WHERE id = :id AND deletedAt IS NULL")
+    suspend fun activeCategoryId(id: String): String?
+
+    @Query("UPDATE subscriptions SET deletedAt = :time, updatedAt = :time WHERE id = :id")
+    suspend fun softDelete(id: String, time: Long = now())
+
+    /**
+     * Records one payment (or receipt, for income) on [date]: adds the transaction when an account is set,
+     * counts down an EMI and moves the due date one cycle forward. The category falls back to the
+     * seeded Bills / Salary category if the entry has none and that category still exists.
+     */
+    @Transaction
+    suspend fun pay(subscription: Subscription, date: Long): Subscription {
+        subscription.accountId?.let { account ->
+            val fallback = if (subscription.type == TxnType.INCOME) SALARY_CATEGORY_ID else BILLS_CATEGORY_ID
+            upsertTxn(
+                Txn(
+                    accountId = account,
+                    categoryId = subscription.categoryId?.let { activeCategoryId(it) } ?: activeCategoryId(fallback),
+                    amount = subscription.amount,
+                    type = subscription.type,
+                    date = date,
+                    note = subscription.name,
+                )
+            )
+        }
+        val next = subscription.copy(
+            nextDueDate = nextDue(subscription.nextDueDate, subscription.cycle),
+            remaining = subscription.remaining?.minus(1),
+            updatedAt = now(),
+        )
+        upsert(next)
+        return next
+    }
+
+    /** Adds every auto-add entry that has come due, back-filling missed cycles on their own dates. */
+    @Transaction
+    suspend fun runAutoAdd(today: Long) {
+        for (s in autoAddDue(today)) {
+            var current = s
+            while (current.nextDueDate <= today && (current.remaining ?: 1) > 0) current = pay(current, current.nextDueDate)
+        }
+    }
+}
+
+/** Single-currency app for now: switching the currency relabels every account too. */
+@Dao
+interface CurrencyDao {
+    @Query("UPDATE accounts SET currency = :code, updatedAt = :time WHERE currency != :code")
+    suspend fun relabelAccounts(code: String, time: Long = now())
+}
+
+@Dao
+interface DebtDao {
+    @Query(
+        """
+        SELECT d.*, COALESCE((SELECT SUM(p.amount) FROM debt_payments p
+                              WHERE p.debtId = d.id AND p.deletedAt IS NULL), 0) AS repaid
+        FROM debts d WHERE d.deletedAt IS NULL
+        ORDER BY (d.amount <= repaid), COALESCE(d.dueDate, 999999), d.date DESC
+        """
+    )
+    fun observeAll(): Flow<List<DebtRow>>
+
+    @Query("SELECT * FROM debt_payments WHERE debtId = :debtId AND deletedAt IS NULL ORDER BY date DESC")
+    fun observePayments(debtId: String): Flow<List<DebtPayment>>
+
+    /** Open debts whose due date falls in the window, for reminders. */
+    @Query(
+        """SELECT d.*, COALESCE((SELECT SUM(p.amount) FROM debt_payments p WHERE p.debtId = d.id AND p.deletedAt IS NULL), 0) AS repaid
+           FROM debts d WHERE d.deletedAt IS NULL AND d.dueDate BETWEEN :fromDay AND :toDay AND d.amount > repaid"""
+    )
+    suspend fun dueBetween(fromDay: Long, toDay: Long): List<DebtRow>
+
+    @Upsert
+    suspend fun upsert(debt: Debt)
+
+    @Upsert
+    suspend fun upsertPayment(payment: DebtPayment)
+
+    @Query("UPDATE debt_payments SET deletedAt = :time, updatedAt = :time WHERE id = :id")
+    suspend fun softDeletePayment(id: String, time: Long = now())
+
+    @Query("UPDATE debts SET deletedAt = :time, updatedAt = :time WHERE id = :id")
+    suspend fun softDeleteDebt(id: String, time: Long)
+
+    @Query("UPDATE debt_payments SET deletedAt = :time, updatedAt = :time WHERE debtId = :id AND deletedAt IS NULL")
+    suspend fun softDeletePayments(id: String, time: Long)
+
+    /** Deletes the debt and its repayments, undoing their effect on account balances. */
+    @Transaction
+    suspend fun delete(id: String) {
+        val time = now()
+        softDeletePayments(id, time)
+        softDeleteDebt(id, time)
+    }
+}
+
+@Dao
+interface AssetDao {
+    @Query("SELECT * FROM assets WHERE deletedAt IS NULL ORDER BY value DESC")
+    fun observeAll(): Flow<List<Asset>>
+
+    @Upsert
+    suspend fun upsert(asset: Asset)
+
+    @Query("UPDATE assets SET deletedAt = :time, updatedAt = :time WHERE id = :id")
     suspend fun softDelete(id: String, time: Long = now())
 }

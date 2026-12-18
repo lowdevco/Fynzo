@@ -1,5 +1,6 @@
 package com.lowdevco.fynzo.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.Index
@@ -13,10 +14,18 @@ import java.util.UUID
 fun newId(): String = UUID.randomUUID().toString()
 fun now(): Long = System.currentTimeMillis()
 
-enum class AccountType { CHECKING, SAVINGS, CREDIT, CASH }
+/**
+ * Where money sits. CHECKING/SAVINGS/CREDIT/CASH are everyday accounts (spending and income happen
+ * there). FD and GOAL hold set-aside money: you move money in and out with transfers only.
+ */
+enum class AccountType { CHECKING, SAVINGS, CREDIT, CASH, FD, GOAL }
+
+val AccountType.isEveryday get() = this != AccountType.FD && this != AccountType.GOAL
 enum class CategoryType { INCOME, EXPENSE }
 enum class TxnType { INCOME, EXPENSE, TRANSFER }
 enum class Cycle { WEEKLY, MONTHLY, YEARLY }
+enum class DebtDirection { LENT, BORROWED }
+enum class AssetKind { FD, MUTUAL_FUND, STOCKS, GOLD, PPF_EPF, PROPERTY, OTHER }
 
 @Entity(tableName = "accounts")
 data class Account(
@@ -26,6 +35,20 @@ data class Account(
     /** Negative for money owed, e.g. a credit card's starting debt. */
     val openingBalance: Long,
     val currency: String = "INR",
+    /** Credit cards only: day of month the statement is generated and the day payment is due (1-31). */
+    val statementDay: Int? = null,
+    val dueDay: Int? = null,
+    /** Credit cards: the limit, or the FD that backs the card and what percent of it the limit is. */
+    val creditLimit: Long? = null,
+    val securedByFdId: String? = null,
+    val fdLimitPercent: Int? = null,
+    /** FDs: yearly interest in basis points (7.25% = 725), start and maturity epoch days. */
+    val interestRate: Int? = null,
+    val startDate: Long? = null,
+    val maturityDate: Long? = null,
+    /** Savings jars: target amount and optional deadline. */
+    val targetAmount: Long? = null,
+    val deadline: Long? = null,
     val createdAt: Long = now(),
     val updatedAt: Long = now(),
     val deletedAt: Long? = null,
@@ -73,6 +96,7 @@ data class Budget(
     val deletedAt: Long? = null,
 )
 
+/** v2 goals. Kept only so old backups restore; their rows are moved into GOAL accounts (see LegacyData). */
 @Entity(tableName = "goals")
 data class Goal(
     @PrimaryKey val id: String = newId(),
@@ -84,6 +108,7 @@ data class Goal(
     val deletedAt: Long? = null,
 )
 
+/** A repeating bill, income (salary) or EMI. Table keeps its v1 name. */
 @Entity(tableName = "subscriptions")
 data class Subscription(
     @PrimaryKey val id: String = newId(),
@@ -92,8 +117,60 @@ data class Subscription(
     val cycle: Cycle,
     val nextDueDate: Long,
     val accountId: String? = null,
+    /** INCOME or EXPENSE. */
+    @ColumnInfo(defaultValue = "EXPENSE") val type: TxnType = TxnType.EXPENSE,
+    val categoryId: String? = null,
+    /** EMIs: payments left. Null = repeats forever. */
+    val remaining: Int? = null,
+    /** EMIs: the loan's tenure in payments, so payments made = tenure - remaining. Null for EMIs added before v4. */
+    val totalPayments: Int? = null,
+    /** Add the transaction automatically on the due date instead of waiting for "Paid". */
+    @ColumnInfo(defaultValue = "0") val autoAdd: Boolean = false,
     val updatedAt: Long = now(),
     val deletedAt: Long? = null,
+)
+
+/** Money lent to or borrowed from a person. Moves [accountId]'s balance but is never income or spending. */
+@Entity(tableName = "debts")
+data class Debt(
+    @PrimaryKey val id: String = newId(),
+    val person: String,
+    val direction: DebtDirection,
+    val amount: Long,
+    val date: Long,
+    val dueDate: Long? = null,
+    val accountId: String? = null,
+    val note: String = "",
+    val updatedAt: Long = now(),
+    val deletedAt: Long? = null,
+)
+
+/** A (partial) repayment of a [Debt]. */
+@Entity(tableName = "debt_payments", indices = [Index("debtId")])
+data class DebtPayment(
+    @PrimaryKey val id: String = newId(),
+    val debtId: String,
+    val amount: Long,
+    val date: Long,
+    val accountId: String? = null,
+    val updatedAt: Long = now(),
+    val deletedAt: Long? = null,
+)
+
+/** An investment or other asset with a value the user updates by hand. */
+@Entity(tableName = "assets")
+data class Asset(
+    @PrimaryKey val id: String = newId(),
+    val name: String,
+    val kind: AssetKind,
+    val value: Long,
+    val updatedAt: Long = now(),
+    val deletedAt: Long? = null,
+)
+
+data class DebtRow(
+    @Embedded val debt: Debt,
+    val repaid: Long,
 )
 
 /** A transaction plus the names the list needs. */
@@ -104,6 +181,13 @@ data class TxnRow(
     val toAccountName: String?,
     val categoryName: String?,
     val categoryColor: Int?,
+)
+
+data class BudgetRow(
+    @Embedded val budget: Budget,
+    val categoryName: String,
+    val categoryColor: Int,
+    val spent: Long,
 )
 
 data class AccountWithBalance(

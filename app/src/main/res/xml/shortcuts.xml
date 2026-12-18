@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon: "Add transaction". -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="add_transaction"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_input_add"
+        android:shortcutShortLabel="@string/shortcut_add">
+        <intent
+            android:action="com.lowdevco.fynzo.ADD_TRANSACTION"
+            android:targetClass="com.lowdevco.fynzo.MainActivity"
+            android:targetPackage="com.lowdevco.fynzo" />
+    </shortcut>
+</shortcuts>

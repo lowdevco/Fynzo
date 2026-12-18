@@ -1,0 +1,70 @@
+package com.lowdevco.fynzo.data
+
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Two phones syncing through one file: newest edit wins, deletions travel, nothing is lost. */
+@RunWith(AndroidJUnit4::class)
+class SyncMergeTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var phoneA: FynzoDatabase
+    private lateinit var phoneB: FynzoDatabase
+
+    @Before fun open() {
+        phoneA = Room.inMemoryDatabaseBuilder(context, FynzoDatabase::class.java).build()
+        phoneB = Room.inMemoryDatabaseBuilder(context, FynzoDatabase::class.java).build()
+    }
+
+    @After fun close() {
+        phoneA.close()
+        phoneB.close()
+    }
+
+    private suspend fun notes(db: FynzoDatabase) = db.txns().observe(0, 99999, null, null).first().map { it.txn.note }.sorted()
+    private suspend fun balances(db: FynzoDatabase) = db.accounts().observeWithBalance().first().associate { it.account.name to it.balance }
+
+    @Test fun twoPhonesConverge() = runBlocking {
+        val bank = Account(id = "bank", name = "Bank", type = AccountType.SAVINGS, openingBalance = 1000, updatedAt = 1)
+        phoneA.accounts().upsert(bank)
+        val lunch = Txn(id = "t1", accountId = "bank", amount = 100, type = TxnType.EXPENSE, date = 20800, note = "lunch", updatedAt = 10)
+        phoneA.txns().upsert(lunch)
+
+        // B syncs for the first time and gets everything.
+        assertEquals(2, mergeSnapshot(phoneB, exportBackup(phoneA)))
+        assertEquals(listOf("lunch"), notes(phoneB))
+
+        // Offline, both edit: A renames lunch later than B does; B adds a coffee and deletes nothing.
+        phoneB.txns().upsert(lunch.copy(note = "lunch (B)", updatedAt = 20))
+        phoneA.txns().upsert(lunch.copy(note = "lunch (A)", amount = 150, updatedAt = 30))
+        phoneB.txns().upsert(Txn(id = "t2", accountId = "bank", amount = 40, type = TxnType.EXPENSE, date = 20801, note = "coffee", updatedAt = 25))
+
+        // B syncs (merges A's copy), then A syncs (merges B's copy).
+        mergeSnapshot(phoneB, exportBackup(phoneA))
+        mergeSnapshot(phoneA, exportBackup(phoneB))
+        assertEquals(listOf("coffee", "lunch (A)"), notes(phoneA))
+        assertEquals(notes(phoneA), notes(phoneB))
+        assertEquals(mapOf("Bank" to 810L), balances(phoneA))
+        assertEquals(balances(phoneA), balances(phoneB))
+
+        // A deletes the coffee; the deletion reaches B. Merging again changes nothing.
+        phoneA.txns().softDelete("t2", time = 40)
+        mergeSnapshot(phoneB, exportBackup(phoneA))
+        assertEquals(listOf("lunch (A)"), notes(phoneB))
+        assertEquals(0, mergeSnapshot(phoneB, exportBackup(phoneA)))
+    }
+
+    @Test fun refusesDataFromANewerAppVersion() {
+        assertThrows(BackupException::class.java) {
+            mergeSnapshot(phoneA, """{"format":"fynzo-backup","schemaVersion":99,"tables":{}}""")
+        }
+    }
+}

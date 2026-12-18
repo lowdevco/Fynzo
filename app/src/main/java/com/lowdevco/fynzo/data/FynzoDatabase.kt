@@ -1,24 +1,36 @@
 package com.lowdevco.fynzo.data
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Account::class, Category::class, Txn::class, Budget::class, Goal::class, Subscription::class],
-    version = 1,
+    entities = [
+        Account::class, Category::class, Txn::class, Budget::class, Goal::class, Subscription::class,
+        Debt::class, DebtPayment::class, Asset::class,
+    ],
+    version = 4,
+    // v2 only adds tables and columns, so Room generates the upgrade from the exported schemas.
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 3, to = 4)],
 )
 abstract class FynzoDatabase : RoomDatabase() {
     abstract fun accounts(): AccountDao
     abstract fun categories(): CategoryDao
     abstract fun txns(): TxnDao
+    abstract fun budgets(): BudgetDao
+    abstract fun subscriptions(): SubscriptionDao
+    abstract fun currency(): CurrencyDao
+    abstract fun debts(): DebtDao
+    abstract fun assets(): AssetDao
 
     companion object {
-        fun build(context: Context): FynzoDatabase =
-            Room.databaseBuilder(context, FynzoDatabase::class.java, "fynzo.db")
+        fun build(context: Context, name: String = "fynzo.db"): FynzoDatabase =
+            Room.databaseBuilder(context, FynzoDatabase::class.java, name)
                 .addCallback(SeedCategories)
+                .addMigrations(Migration2To3)
                 .build()
     }
 }

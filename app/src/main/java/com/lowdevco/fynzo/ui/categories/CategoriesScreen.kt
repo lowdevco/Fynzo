@@ -15,12 +15,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -76,13 +78,20 @@ private val Palette = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CategoriesScreen(vm: CategoriesViewModel = viewModel(factory = CategoriesViewModel.Factory)) {
+fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel(factory = CategoriesViewModel.Factory)) {
     val categories by vm.categories.collectAsStateWithLifecycle()
     var type by rememberSaveable { mutableStateOf(CategoryType.EXPENSE) }
     var editing by remember { mutableStateOf<Category?>(null) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Categories") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Categories") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                },
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(onClick = { editing = Category(name = "", type = type, color = Palette.first()) }) {
                 Icon(Icons.Filled.Add, contentDescription = "Add category")
