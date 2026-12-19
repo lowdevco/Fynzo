@@ -115,6 +115,7 @@ internal fun validateTables(db: FynzoDatabase, root: JSONObject): JSONObject {
                 if (version < 2) addAll(listOf("type", "categoryId", "remaining", "autoAdd"))
                 if (version < 4) add("totalPayments")
                 if (version < 5) addAll(listOf("anchorDay", "finalExtra"))
+                if (version < 6) add("loanAccountId")
             }
         }
         val columns = mutableMapOf<String, String>()

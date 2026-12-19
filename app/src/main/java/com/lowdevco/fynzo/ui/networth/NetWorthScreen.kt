@@ -106,7 +106,7 @@ fun NetWorthScreen(onBack: () -> Unit, vm: NetWorthViewModel = viewModel(factory
                             "Other investments & assets" to nw.assets,
                             "Owed to you" to nw.owedToYou,
                             "You owe people" to -nw.youOwe,
-                            "EMIs still to pay" to -nw.loans,
+                            "Loans and EMIs" to -nw.loans,
                         )
                         lines.forEachIndexed { idx, (lbl, amt) ->
                             if (idx > 0) com.lowdevco.fynzo.ui.InsetDivider()

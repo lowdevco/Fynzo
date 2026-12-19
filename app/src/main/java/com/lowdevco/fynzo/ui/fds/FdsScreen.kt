@@ -52,6 +52,7 @@ import com.lowdevco.fynzo.data.formatAmount
 import com.lowdevco.fynzo.data.isEveryday
 import com.lowdevco.fynzo.data.now
 import com.lowdevco.fynzo.data.parseAmount
+import com.lowdevco.fynzo.data.parseRate
 import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.ui.DateField
 import com.lowdevco.fynzo.ui.DayFormat
@@ -92,8 +93,6 @@ private data class AddMoney(override val fd: AccountWithBalance) : Action
 private data class Withdraw(override val fd: AccountWithBalance) : Action
 private data class Close(override val fd: AccountWithBalance) : Action
 
-/** "7.25" -> 725 basis points. */
-private fun parseRate(text: String) = parseAmount(text, "INR")?.takeIf { it in 0..5_000 }?.toInt()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -59,6 +59,10 @@ import com.lowdevco.fynzo.data.amountInputText
 import com.lowdevco.fynzo.data.formatAmount
 import com.lowdevco.fynzo.data.now
 import com.lowdevco.fynzo.data.parseAmount
+import com.lowdevco.fynzo.data.parseRate
+import com.lowdevco.fynzo.data.LoanStatus
+import com.lowdevco.fynzo.data.loanStatus
+import com.lowdevco.fynzo.data.dueAmount
 import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.ui.appCurrency
 import kotlinx.coroutines.flow.SharingStarted
@@ -73,6 +77,9 @@ class AccountsViewModel(private val db: FynzoDatabase) : ViewModel() {
     // Enough history to cover any card's current statement cycle; cardStatus caps at today.
     val recent = db.txns().observe(LocalDate.now().toEpochDay() - 62, Long.MAX_VALUE, null, null)
         .map { rows -> rows.map { it.txn } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** For loans: the EMI that pays into each one. */
+    val recurring = db.subscriptions().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun save(account: Account) = viewModelScope.launch { dao.upsert(account.copy(updatedAt = now())) }
@@ -91,6 +98,7 @@ val AccountType.label: String
         AccountType.CASH -> "Cash"
         AccountType.FD -> "Fixed deposit"
         AccountType.GOAL -> "Savings jar"
+        AccountType.LOAN -> "Loan"
     }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,6 +109,8 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
     val allState = all
     val accounts = allState?.filter { it.account.type.isEveryday }
     val fds = allState.orEmpty().filter { it.account.type == AccountType.FD }
+    val loans = allState.orEmpty().filter { it.account.type == AccountType.LOAN }
+    val recurring by vm.recurring.collectAsStateWithLifecycle()
     val askNotifications = rememberAskNotifications()
     val recent by vm.recent.collectAsStateWithLifecycle()
     val today = LocalDate.now().toEpochDay()
@@ -120,11 +130,11 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
             }
             when {
                 accounts == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
-                accounts.isEmpty() -> item { EmptyPanel("Your first account", "Tap Add to create a cash, bank or credit account.", com.lowdevco.fynzo.R.drawable.ic_wallet) }
+                accounts.isEmpty() && loans.isEmpty() -> item { EmptyPanel("Your first account", "Tap Add to create a cash, bank, credit card or loan account.", com.lowdevco.fynzo.R.drawable.ic_wallet) }
                 else -> {
                 val everydayOnly = accounts.filter { it.account.type != AccountType.CREDIT }
                 val creditOnly = accounts.filter { it.account.type == AccountType.CREDIT }
-                listOf("Bank & cash" to everydayOnly, "Credit cards" to creditOnly)
+                listOf("Bank & cash" to everydayOnly, "Credit cards" to creditOnly, "Loans" to loans)
                     .filter { it.second.isNotEmpty() }
                     .forEach { (section, list) ->
                         item(key = "sec-$section") {
@@ -140,7 +150,13 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                                         ) {
                                             Column(Modifier.weight(1f)) {
                                                 Text(account.name, style = MaterialTheme.typography.titleSmall)
-                                                if (account.type != AccountType.CREDIT) {
+                                                if (account.type == AccountType.LOAN) {
+                                                    Text(
+                                                        loanSummary(loanStatus(row, recurring), account.currency, today),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                } else if (account.type != AccountType.CREDIT) {
                                                     Text(account.type.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 } else {
                                                     val card = cardStatus(row, recent, today, fds.find { it.account.id == account.securedByFdId }?.balance)
@@ -182,10 +198,11 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
     viewing?.let { row ->
         val acc = row.account
         val card = if (acc.type == AccountType.CREDIT) cardStatus(row, recent, today, fds.find { it.account.id == acc.securedByFdId }?.balance) else null
+        val loan = if (acc.type == AccountType.LOAN) loanStatus(row, recurring) else null
         com.lowdevco.fynzo.ui.FynzoDetailSheet(
             title = acc.name,
             heroValue = formatAmount(row.balance, acc.currency),
-            heroSubtitle = acc.type.label,
+            heroSubtitle = if (loan != null) (if (loan.owed == 0L) "Paid off" else "Still to repay") else acc.type.label,
             heroColor = if (row.balance < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             badge = acc.type.label,
             badgeColor = if (acc.type == AccountType.CREDIT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
@@ -198,6 +215,21 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                     card.available?.let { add("Available limit" to formatAmount(it, acc.currency)) }
                     card.dueDate?.let { add("Next due date" to LocalDate.ofEpochDay(it).format(DayFormat)) }
                 }
+                if (loan != null) {
+                    add("Still to repay" to formatAmount(loan.owed, acc.currency))
+                    loan.original?.let { add("Original amount" to formatAmount(it, acc.currency)) }
+                    loan.repaidPercent?.let { add("Repaid" to "$it%") }
+                    acc.interestRate?.let { add("Interest rate" to "${amountInputText(it.toLong(), "INR")}% a year") }
+                    val emi = loan.emi
+                    if (emi == null) {
+                        add("EMI" to "Not linked. Link one under Recurring.")
+                    } else {
+                        add("EMI" to "${formatAmount(emi.dueAmount(), acc.currency)} · ${emi.name}")
+                        add("Next EMI" to "${LocalDate.ofEpochDay(emi.nextDueDate).format(DayFormat)} (${dueLabel(emi.nextDueDate, today)})")
+                        loan.paymentsLeft?.let { add("EMIs left" to "$it") }
+                        loan.lastPayment?.let { add("Last EMI" to LocalDate.ofEpochDay(it).format(DayFormat)) }
+                    }
+                }
             },
             onDismiss = { viewing = null },
             onEdit = { viewing = null; editing = acc },
@@ -208,7 +240,8 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
     deletingAccount?.let { acc ->
         com.lowdevco.fynzo.ui.FynzoDeleteDialog(
             title = "Delete ${acc.name}?",
-            message = "All transactions in this account will be deleted too.",
+            message = if (acc.type == AccountType.LOAN) "All payments into this loan will be deleted too, and its EMI will be unlinked."
+                else "All transactions in this account will be deleted too.",
             onDismiss = { deletingAccount = null },
             onConfirm = { vm.delete(acc.id); deletingAccount = null },
         )
@@ -217,7 +250,7 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
     editing?.let { account ->
         AccountDialog(
             account = account,
-            isNew = accounts.orEmpty().none { it.account.id == account.id },
+            isNew = allState.orEmpty().none { it.account.id == account.id },
             fds = fds.map { it.account },
             onDismiss = { editing = null },
             onSave = {
@@ -244,11 +277,14 @@ private fun AccountDialog(
     var fdId by remember { mutableStateOf(account.securedByFdId) }
     var percentText by remember { mutableStateOf((account.fdLimitPercent ?: 90).toString()) }
     var type by remember { mutableStateOf(account.type) }
-    // Credit cards: user types what they owe as a positive number; stored negative.
-    val sign = if (type == AccountType.CREDIT) -1 else 1
+    // Credit cards and loans: user types what they owe as a positive number; stored negative.
+    fun owes(t: AccountType) = t == AccountType.CREDIT || t == AccountType.LOAN
+    val sign = if (owes(type)) -1 else 1
     var opening by remember {
-        mutableStateOf(if (isNew) "" else amountInputText(account.openingBalance * (if (account.type == AccountType.CREDIT) -1 else 1), account.currency))
+        mutableStateOf(if (isNew) "" else amountInputText(account.openingBalance * (if (owes(account.type)) -1 else 1), account.currency))
     }
+    var originalText by remember { mutableStateOf(account.targetAmount?.let { amountInputText(it, account.currency) } ?: "") }
+    var rateText by remember { mutableStateOf(account.interestRate?.let { amountInputText(it.toLong(), "INR") } ?: "") }
     var statementDay by remember { mutableStateOf(account.statementDay?.toString() ?: "") }
     var dueDay by remember { mutableStateOf(account.dueDay?.toString() ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -257,6 +293,10 @@ private fun AccountDialog(
     val limit = if (limitText.isBlank()) null else parseAmount(limitText, account.currency)?.takeIf { it > 0 }
     val percent = percentText.toIntOrNull()?.takeIf { it in 1..100 }
     val fd = fds.find { it.id == fdId }
+    val loanType = type == AccountType.LOAN
+    val original = if (originalText.isBlank()) null else parseAmount(originalText, account.currency)?.takeIf { it > 0 }
+    val rate = if (rateText.isBlank()) null else parseRate(rateText)
+    val loanOk = !loanType || ((originalText.isBlank() || original != null) && (rateText.isBlank() || rate != null))
     val daysOk = type != AccountType.CREDIT ||
         ((statementDay.isBlank() || day(statementDay) != null) && (dueDay.isBlank() || day(dueDay) != null) &&
             (if (fd != null) percent != null else limitText.isBlank() || limit != null))
@@ -264,7 +304,7 @@ private fun AccountDialog(
     com.lowdevco.fynzo.ui.FynzoFormDialog(
         title = if (isNew) "New account" else "Edit account",
         confirmLabel = "Save",
-        confirmEnabled = name.isNotBlank() && parsed != null && daysOk,
+        confirmEnabled = name.isNotBlank() && parsed != null && daysOk && loanOk,
         onDismiss = onDismiss,
         onConfirm = {
             val credit = type == AccountType.CREDIT
@@ -276,6 +316,8 @@ private fun AccountDialog(
                     creditLimit = if (credit && fd == null) limit else null,
                     securedByFdId = if (credit) fd?.id else null,
                     fdLimitPercent = if (credit && fd != null) percent else null,
+                    targetAmount = if (loanType) original else null,
+                    interestRate = if (loanType) rate else null,
                 )
             )
         },
@@ -290,13 +332,13 @@ private fun AccountDialog(
             modifier = Modifier.fillMaxWidth(),
         )
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AccountType.entries.filter { it.isEveryday }.forEach {
+            AccountType.entries.filter { it.isEveryday || it == AccountType.LOAN }.forEach {
                 FilterChip(selected = type == it, onClick = { type = it }, label = { Text(it.label) })
             }
         }
         OutlinedTextField(
             opening, { opening = it },
-            label = { Text(if (type == AccountType.CREDIT) "Amount owed now" else "Opening balance") },
+            label = { Text(when (type) { AccountType.CREDIT -> "Amount owed now"; AccountType.LOAN -> "Amount still to repay"; else -> "Opening balance" }) },
             isError = parsed == null,
             supportingText = if (parsed == null) ({ Text("Enter a number, max 2 decimals") }) else null,
             singleLine = true,
@@ -304,6 +346,34 @@ private fun AccountDialog(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (loanType) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    originalText, { originalText = it },
+                    label = { Text("Amount borrowed") },
+                    isError = originalText.isNotBlank() && original == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    rateText, { rateText = it },
+                    label = { Text("Interest % a year") },
+                    isError = rateText.isNotBlank() && rate == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                "Both are optional. Enter the total you still have to pay, interest included (EMI × EMIs left). " +
+                    "Then link the loan's EMI under Recurring, so each payment lowers this amount.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (type == AccountType.CREDIT) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -365,9 +435,20 @@ private fun AccountDialog(
     if (confirmDelete) {
         com.lowdevco.fynzo.ui.FynzoDeleteDialog(
             title = "Delete ${account.name}?",
-            message = "All transactions in this account will be deleted too.",
+            message = if (account.type == AccountType.LOAN) "All payments into this loan will be deleted too, and its EMI will be unlinked."
+                else "All transactions in this account will be deleted too.",
             onDismiss = { confirmDelete = false },
             onConfirm = onDelete,
         )
     }
 }
+
+/** One line under a loan: owed, progress and the next EMI. */
+private fun loanSummary(loan: LoanStatus, currency: String, today: Long): String =
+    if (loan.owed == 0L) "Paid off"
+    else listOfNotNull(
+        loan.repaidPercent?.let { "$it% repaid" },
+        loan.emi?.let { "EMI ${formatAmount(it.dueAmount(), currency)} on ${LocalDate.ofEpochDay(it.nextDueDate).format(DayFormat)} (${dueLabel(it.nextDueDate, today)})" }
+            ?: "No EMI linked",
+        loan.paymentsLeft?.let { "$it left" },
+    ).joinToString(" · ")

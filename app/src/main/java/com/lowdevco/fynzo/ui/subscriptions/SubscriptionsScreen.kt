@@ -50,6 +50,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lowdevco.fynzo.data.Account
+import com.lowdevco.fynzo.data.AccountType
 import com.lowdevco.fynzo.data.Cycle
 import com.lowdevco.fynzo.data.FynzoDatabase
 import com.lowdevco.fynzo.data.Subscription
@@ -81,6 +82,12 @@ class SubscriptionsViewModel(private val db: FynzoDatabase) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val accounts = db.accounts().observeWithBalance().map { list -> list.map { it.account }.filter { it.type.isEveryday } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val loans = db.accounts().observeWithBalance().map { list -> list.map { it.account }.filter { it.type == AccountType.LOAN } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** What each loan account still owes, to prefill a new EMI's total. */
+    val loanOwed = db.accounts().observeWithBalance()
+        .map { list -> list.filter { it.account.type == AccountType.LOAN }.associate { it.account.id to (-it.balance).coerceAtLeast(0) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     fun save(s: Subscription) = viewModelScope.launch { db.subscriptions().upsert(s.copy(updatedAt = now())) }
     fun delete(id: String) = viewModelScope.launch { db.subscriptions().softDelete(id) }
@@ -112,6 +119,8 @@ private val Subscription.kind get() = when {
 fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.Factory)) {
     val subs by vm.subscriptions.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
+    val loans by vm.loans.collectAsStateWithLifecycle()
+    val loanOwed by vm.loanOwed.collectAsStateWithLifecycle()
     var viewing by remember { mutableStateOf<Subscription?>(null) }
     var editing by remember { mutableStateOf<Subscription?>(null) }
     var deletingSub by remember { mutableStateOf<Subscription?>(null) }
@@ -172,6 +181,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                             ).joinToString(" · ")
                         )
                     }
+                    loans.find { it.id == s.loanAccountId }?.let { add("Pays off ${it.name}") }
                     add(if (done) "Paid off" else "${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)} (${dueLabel(s.nextDueDate, today)})")
                     if (s.autoAdd && !done) add("Added automatically")
                 }
@@ -209,6 +219,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                 add("Frequency" to s.cycle.label)
                 add("Next date" to if (done) "Completed" else "${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)} (${dueLabel(s.nextDueDate, today)})")
                 add((if (s.type == TxnType.INCOME) "Received in" else "Paid from") to accName)
+                loans.find { it.id == s.loanAccountId }?.let { add("Pays off loan" to it.name) }
                 add("Auto-add" to if (s.autoAdd) "Enabled" else "Manual")
                 if (emi != null) {
                     emi.paid?.let { add("EMIs paid" to "$it of ${emi.total}") }
@@ -238,6 +249,8 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
             subscription = s,
             isNew = subs.none { it.id == s.id },
             accounts = accounts,
+            loans = loans,
+            loanOwed = loanOwed,
             onDismiss = { editing = null },
             onSave = { vm.save(it); editing = null },
             onDelete = { vm.delete(s.id); editing = null },
@@ -246,6 +259,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
 
     paying?.let { s ->
         val account = accounts.find { it.id == s.accountId }
+        val loan = loans.find { it.id == s.loanAccountId }?.takeIf { s.type == TxnType.EXPENSE }
         val income = s.type == TxnType.INCOME
         val next = LocalDate.ofEpochDay(nextDue(s.nextDueDate, s.cycle, s.scheduleDay())).format(DayFormat)
         val after = if (s.remaining == 1) "This is the last EMI." else "The next date moves to $next."
@@ -254,7 +268,9 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
             title = { Text(if (income) "Mark ${s.name} as received?" else "Mark ${s.name} as paid?") },
             text = {
                 Text(
-                    if (account != null) {
+                    if (account != null && loan != null) {
+                        "Moves ${formatAmount(s.dueAmount(), appCurrency)} from ${account.name} to ${loan.name} today, lowering what you owe. $after"
+                    } else if (account != null) {
                         "Adds ${formatAmount(s.dueAmount(), appCurrency)} ${if (income) "income to" else "expense from"} ${account.name} today. $after"
                     } else {
                         "No transaction is added because no account is set. $after"
@@ -272,6 +288,8 @@ private fun SubscriptionDialog(
     subscription: Subscription,
     isNew: Boolean,
     accounts: List<Account>,
+    loans: List<Account>,
+    loanOwed: Map<String, Long>,
     onDismiss: () -> Unit,
     onSave: (Subscription) -> Unit,
     onDelete: () -> Unit,
@@ -289,6 +307,7 @@ private fun SubscriptionDialog(
     var cycle by remember { mutableStateOf(subscription.cycle) }
     var due by remember { mutableStateOf(subscription.nextDueDate) }
     var accountId by remember { mutableStateOf(subscription.accountId) }
+    var loanId by remember { mutableStateOf(subscription.loanAccountId) }
     var autoAdd by remember { mutableStateOf(subscription.autoAdd) }
     var confirmDelete by remember { mutableStateOf(false) }
     val amount = parseAmount(amountText, cur)?.takeIf { it > 0 }
@@ -327,6 +346,7 @@ private fun SubscriptionDialog(
                     type = if (kind == Kind.INCOME) TxnType.INCOME else TxnType.EXPENSE,
                     remaining = if (emi) left else null,
                     totalPayments = if (emi) tenure else null,
+                    loanAccountId = if (emi) loanId else null,
                     autoAdd = autoAdd && accountId != null,
                 )
             )
@@ -397,6 +417,28 @@ private fun SubscriptionDialog(
             optionLabel = { it?.name ?: "No account (don't record transactions)" },
             onSelect = { accountId = it?.id },
         )
+        if (emi && loans.isNotEmpty()) {
+            DropdownField(
+                label = "Loan account",
+                options = listOf<Account?>(null) + loans,
+                selected = loans.find { it.id == loanId },
+                optionLabel = { it?.name ?: "None (count EMIs as spending)" },
+                onSelect = { loan ->
+                    loanId = loan?.id
+                    // A new EMI's total is what the loan still owes.
+                    val owed = loan?.let { loanOwed[it.id] }
+                    if (isNew && owed != null && owed > 0) amountText = amountInputText(owed, cur)
+                },
+            )
+            if (loanId != null) {
+                Text(
+                    if (accountId == null) "Choose Paid from too, so each EMI moves money into the loan."
+                    else "Each EMI moves money from Paid from into this loan and lowers what you owe. It isn't counted as spending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (accountId == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Add automatically on the date", Modifier.weight(1f))
             Switch(checked = autoAdd && accountId != null, onCheckedChange = { autoAdd = it }, enabled = accountId != null)

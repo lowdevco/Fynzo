@@ -130,6 +130,7 @@ class TransactionsViewModel(private val db: FynzoDatabase) : ViewModel() {
 private fun Account.displayName() = when (type) {
     AccountType.GOAL -> "$name (savings jar)"
     AccountType.FD -> "$name (FD)"
+    AccountType.LOAN -> "$name (loan)"
     else -> name
 }
 

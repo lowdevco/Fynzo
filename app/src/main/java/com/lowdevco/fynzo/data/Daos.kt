@@ -83,6 +83,9 @@ interface AccountDao {
     @Query("UPDATE debt_payments SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
     suspend fun clearDebtPaymentAccount(id: String, time: Long)
 
+    @Query("UPDATE subscriptions SET loanAccountId = NULL, updatedAt = :time WHERE loanAccountId = :id AND deletedAt IS NULL")
+    suspend fun clearSubscriptionLoan(id: String, time: Long)
+
     @Query("UPDATE accounts SET securedByFdId = NULL, fdLimitPercent = NULL, updatedAt = :time WHERE securedByFdId = :id AND deletedAt IS NULL")
     suspend fun clearSecuredByFd(id: String, time: Long)
 
@@ -92,6 +95,7 @@ interface AccountDao {
         val time = now()
         softDeleteTxns(id, time)
         clearSubscriptionAccount(id, time)
+        clearSubscriptionLoan(id, time)
         clearDebtAccount(id, time)
         clearDebtPaymentAccount(id, time)
         clearSecuredByFd(id, time)
@@ -263,11 +267,17 @@ interface SubscriptionDao {
      * Records one payment (or receipt, for income) on [date]: adds the transaction when an active account is set,
      * counts down an EMI and moves the due date one cycle forward. The category falls back to the
      * seeded Bills / Salary category if the entry has none and that category still exists.
+     * An EMI linked to a loan account is a transfer into that loan instead of spending, so it lowers what is owed.
      */
     @Transaction
     suspend fun pay(subscription: Subscription, date: Long): Subscription {
         if (subscription.remaining != null && subscription.remaining <= 0) return subscription
-        subscription.accountId?.let { activeAccountId(it) }?.let { account ->
+        val account = subscription.accountId?.let { activeAccountId(it) }
+        val loan = subscription.loanAccountId?.takeIf { subscription.type == TxnType.EXPENSE }?.let { activeAccountId(it) }
+        if (account != null && loan != null) {
+            upsertTxn(Txn(accountId = account, toAccountId = loan, amount = subscription.dueAmount(),
+                type = TxnType.TRANSFER, date = date, note = subscription.name))
+        } else if (account != null) {
             val fallback = if (subscription.type == TxnType.INCOME) SALARY_CATEGORY_ID else BILLS_CATEGORY_ID
             upsertTxn(
                 Txn(

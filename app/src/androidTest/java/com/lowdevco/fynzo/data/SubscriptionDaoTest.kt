@@ -62,4 +62,25 @@ class SubscriptionDaoTest {
         // Only bills due in the window are picked up for reminders.
         assertEquals(listOf("Gym"), db.subscriptions().dueBetween(20812, 20813).map { it.name })
     }
+
+    @Test fun emiLinkedToLoanMovesMoneyIntoTheLoan() = runBlocking {
+        val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 50_000)
+        val loan = Account(name = "Bike loan", type = AccountType.LOAN, openingBalance = -30_000)
+        db.accounts().upsert(bank)
+        db.accounts().upsert(loan)
+        val emi = Subscription(name = "Bike EMI", amount = 10_000, cycle = Cycle.MONTHLY, nextDueDate = 20805,
+            accountId = bank.id, remaining = 3, totalPayments = 3, loanAccountId = loan.id)
+        db.subscriptions().upsert(emi)
+
+        db.subscriptions().pay(emi, 20805)
+
+        val txn = db.txns().observe(0, 99999, null, null).first().single().txn
+        assertEquals(listOf(TxnType.TRANSFER, bank.id, loan.id, 10_000L, null), listOf(txn.type, txn.accountId, txn.toAccountId, txn.amount, txn.categoryId))
+        val balances = db.accounts().observeWithBalance().first().associate { it.account.name to it.balance }
+        assertEquals(mapOf("Bank" to 40_000L, "Bike loan" to -20_000L), balances)
+
+        // Deleting the loan unlinks the EMI; later payments go back to being plain spending.
+        db.accounts().delete(loan.id)
+        assertEquals(null, db.subscriptions().observeAll().first().single().loanAccountId)
+    }
 }

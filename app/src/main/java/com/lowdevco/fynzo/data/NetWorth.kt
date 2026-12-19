@@ -31,10 +31,12 @@ fun netWorth(
         assets = assets.filter { it.kind != AssetKind.FD }.sumOf { it.value },
         owedToYou = open(DebtDirection.LENT),
         youOwe = open(DebtDirection.BORROWED),
-        // EMIs still to pay count as loans.
-        loans = recurring.filter { it.type == TxnType.EXPENSE }.sumOf {
-            val left = (it.remaining ?: 0).coerceAtLeast(0)
-            it.amount * left + if (left > 0) it.finalExtra else 0L
-        },
+        // Loan accounts count what is still owed. EMIs count their payments left, unless they pay
+        // into a loan account, which already holds that debt.
+        loans = of(AccountType.LOAN).sumOf { (-it.balance).coerceAtLeast(0) } +
+            recurring.filter { it.type == TxnType.EXPENSE && of(AccountType.LOAN).none { l -> l.account.id == it.loanAccountId } }.sumOf {
+                val left = (it.remaining ?: 0).coerceAtLeast(0)
+                it.amount * left + if (left > 0) it.finalExtra else 0L
+            },
     )
 }

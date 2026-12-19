@@ -16,11 +16,11 @@ fun now(): Long = System.currentTimeMillis()
 
 /**
  * Where money sits. CHECKING/SAVINGS/CREDIT/CASH are everyday accounts (spending and income happen
- * there). FD and GOAL hold set-aside money: you move money in and out with transfers only.
+ * there). FD and GOAL hold set-aside money and LOAN tracks money owed: all three move only by transfers.
  */
-enum class AccountType { CHECKING, SAVINGS, CREDIT, CASH, FD, GOAL }
+enum class AccountType { CHECKING, SAVINGS, CREDIT, CASH, FD, GOAL, LOAN }
 
-val AccountType.isEveryday get() = this != AccountType.FD && this != AccountType.GOAL
+val AccountType.isEveryday get() = this != AccountType.FD && this != AccountType.GOAL && this != AccountType.LOAN
 enum class CategoryType { INCOME, EXPENSE }
 enum class TxnType { INCOME, EXPENSE, TRANSFER }
 enum class Cycle { WEEKLY, MONTHLY, YEARLY }
@@ -42,11 +42,11 @@ data class Account(
     val creditLimit: Long? = null,
     val securedByFdId: String? = null,
     val fdLimitPercent: Int? = null,
-    /** FDs: yearly interest in basis points (7.25% = 725), start and maturity epoch days. */
+    /** FDs and loans: yearly interest in basis points (7.25% = 725). FDs: start and maturity epoch days. */
     val interestRate: Int? = null,
     val startDate: Long? = null,
     val maturityDate: Long? = null,
-    /** Savings jars: target amount and optional deadline. */
+    /** Savings jars: target amount and optional deadline. Loans: targetAmount is the original amount borrowed. */
     val targetAmount: Long? = null,
     val deadline: Long? = null,
     val createdAt: Long = now(),
@@ -126,6 +126,8 @@ data class Subscription(
     val totalPayments: Int? = null,
     val anchorDay: Int? = null,
     @ColumnInfo(defaultValue = "0") val finalExtra: Long = 0,
+    /** EMIs: the LOAN account each payment goes to, so paying lowers what is owed there. */
+    val loanAccountId: String? = null,
     /** Add the transaction automatically on the due date instead of waiting for "Paid". */
     @ColumnInfo(defaultValue = "0") val autoAdd: Boolean = false,
     val updatedAt: Long = now(),
