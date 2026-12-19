@@ -1,12 +1,16 @@
 package com.lowdevco.fynzo.ui.subscriptions
 
+import com.lowdevco.fynzo.data.dueAmount
+import com.lowdevco.fynzo.data.scheduleDay
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,24 +18,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import com.lowdevco.fynzo.ui.Segments
+import com.lowdevco.fynzo.ui.RecordRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.EmptyPanel
+import com.lowdevco.fynzo.withDockSpace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,7 +112,9 @@ private val Subscription.kind get() = when {
 fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.Factory)) {
     val subs by vm.subscriptions.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
+    var viewing by remember { mutableStateOf<Subscription?>(null) }
     var editing by remember { mutableStateOf<Subscription?>(null) }
+    var deletingSub by remember { mutableStateOf<Subscription?>(null) }
     var paying by remember { mutableStateOf<Subscription?>(null) }
     val today = LocalDate.now().toEpochDay()
     val active = subs.filter { (it.remaining ?: 1) > 0 }
@@ -123,39 +126,35 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Recurring") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = {
-                editing = Subscription(
-                    name = "", amount = 0, cycle = Cycle.MONTHLY,
-                    nextDueDate = today, accountId = accounts.firstOrNull()?.id,
-                )
-            }) { Icon(Icons.Filled.Add, contentDescription = "Add recurring entry") }
-        },
+        topBar = { PageHeader("Recurring", onBack, action = "Add", onAction = {
+            editing = Subscription(
+                                name = "", amount = 0, cycle = Cycle.MONTHLY,
+                                nextDueDate = today, accountId = accounts.firstOrNull()?.id,
+                            )
+        }) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace()) {
             if (subs.isEmpty()) {
                 item {
-                    Text(
-                        "Nothing yet. Tap + to add bills (rent, Netflix), income (salary) or EMIs. " +
-                            "Fynzo reminds you the day before, or adds them for you on the date.",
-                        Modifier.padding(16.dp),
-                    )
+                    EmptyPanel("No recurring entries", "Tap Add to schedule a bill, income or EMI and choose reminders or automatic recording.", com.lowdevco.fynzo.R.drawable.ic_recurring)
                 }
             } else {
                 item {
-                    val bills = active.filter { it.type == TxnType.EXPENSE }.sumOf { monthlyCost(it.amount, it.cycle) }
-                    val income = active.filter { it.type == TxnType.INCOME }.sumOf { monthlyCost(it.amount, it.cycle) }
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Bills & EMIs: about ${formatAmount(bills, appCurrency)} per month", style = MaterialTheme.typography.titleMedium)
-                        if (income > 0) Text("Income: about ${formatAmount(income, appCurrency)} per month", style = MaterialTheme.typography.titleMedium)
+                    val bills = active.filter { it.type == TxnType.EXPENSE }.sumOf { monthlyCost(it.dueAmount(), it.cycle) }
+                    val income = active.filter { it.type == TxnType.INCOME }.sumOf { monthlyCost(it.dueAmount(), it.cycle) }
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        com.lowdevco.fynzo.ui.Panel {
+                            Row(Modifier.fillMaxWidth()) {
+                                Text("Monthly bills & EMIs", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatAmount(bills, appCurrency), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
+                            }
+                            if (income > 0) {
+                                Row(Modifier.fillMaxWidth()) {
+                                    Text("Monthly recurring income", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(formatAmount(income, appCurrency), style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -163,7 +162,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                 val done = s.remaining == 0
                 val overdue = !done && s.nextDueDate < today
                 val details = buildList {
-                    add("${s.kind.label} · ${formatAmount(s.amount, appCurrency)} ${s.cycle.label.lowercase()}")
+                    add("${s.kind.label} · ${formatAmount(s.dueAmount(), appCurrency)} ${s.cycle.label.lowercase()}")
                     emiProgress(s)?.let { p ->
                         add(
                             listOfNotNull(
@@ -176,7 +175,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                     add(if (done) "Paid off" else "${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)} (${dueLabel(s.nextDueDate, today)})")
                     if (s.autoAdd && !done) add("Added automatically")
                 }
-                ListItem(
+                RecordRow(
                     headlineContent = { Text(s.name) },
                     supportingContent = {
                         Text(
@@ -187,10 +186,51 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                     trailingContent = {
                         if (!done) FilledTonalButton(onClick = { paying = s }) { Text(if (s.type == TxnType.INCOME) "Received" else "Paid") }
                     },
-                    modifier = Modifier.clickable { editing = s },
+                    modifier = Modifier.clickable { viewing = s },
                 )
             }
         }
+    }
+
+    viewing?.let { s ->
+        val done = s.remaining == 0
+        val cur = appCurrency
+        val accName = accounts.find { it.id == s.accountId }?.name ?: "No account"
+        val emi = emiProgress(s)
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = s.name,
+            heroValue = formatAmount(s.dueAmount(), cur),
+            heroSubtitle = if (done) "Paid off" else "${s.cycle.label} · Next ${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)}",
+            heroColor = if (s.type == TxnType.INCOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            badge = s.kind.label,
+            badgeColor = if (s.type == TxnType.INCOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            details = buildList {
+                add("Type" to s.kind.label)
+                add("Frequency" to s.cycle.label)
+                add("Next date" to if (done) "Completed" else "${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)} (${dueLabel(s.nextDueDate, today)})")
+                add((if (s.type == TxnType.INCOME) "Received in" else "Paid from") to accName)
+                add("Auto-add" to if (s.autoAdd) "Enabled" else "Manual")
+                if (emi != null) {
+                    emi.paid?.let { add("EMIs paid" to "$it of ${emi.total}") }
+                    emi.repaid?.let { add("Repaid so far" to formatAmount(it, cur)) }
+                    if (!done) add("Remaining" to formatAmount(emi.outstanding, cur))
+                }
+            },
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = s },
+            onDelete = { viewing = null; deletingSub = s },
+            extraActionLabel = if (!done) (if (s.type == TxnType.INCOME) "Mark received" else "Mark paid") else null,
+            onExtraAction = if (!done) ({ viewing = null; paying = s }) else null,
+        )
+    }
+
+    deletingSub?.let { s ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${s.name}?",
+            message = "Past payments stay in your transactions.",
+            onDismiss = { deletingSub = null },
+            onConfirm = { vm.delete(s.id); deletingSub = null },
+        )
     }
 
     editing?.let { s ->
@@ -207,7 +247,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
     paying?.let { s ->
         val account = accounts.find { it.id == s.accountId }
         val income = s.type == TxnType.INCOME
-        val next = LocalDate.ofEpochDay(nextDue(s.nextDueDate, s.cycle)).format(DayFormat)
+        val next = LocalDate.ofEpochDay(nextDue(s.nextDueDate, s.cycle, s.scheduleDay())).format(DayFormat)
         val after = if (s.remaining == 1) "This is the last EMI." else "The next date moves to $next."
         AlertDialog(
             onDismissRequest = { paying = null },
@@ -215,7 +255,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
             text = {
                 Text(
                     if (account != null) {
-                        "Adds ${formatAmount(s.amount, appCurrency)} ${if (income) "income to" else "expense from"} ${account.name} today. $after"
+                        "Adds ${formatAmount(s.dueAmount(), appCurrency)} ${if (income) "income to" else "expense from"} ${account.name} today. $after"
                     } else {
                         "No transaction is added because no account is set. $after"
                     }
@@ -259,121 +299,116 @@ private fun SubscriptionDialog(
     val newEmi = emi && isNew
     val installment = if (newEmi) amount?.let { a -> tenure?.let { emiInstallment(a, it) } } else amount
     val left = if (tenure != null && paid != null) tenure - paid else null
-    val valid = name.isNotBlank() && installment != null && installment > 0 && (!emi || left != null)
+    val extra = when {
+        !emi -> 0L
+        newEmi && tenure != null && amount != null -> amount % tenure
+        !newEmi && installment == subscription.amount && tenure == subscription.totalPayments -> subscription.finalExtra
+        else -> 0L
+    }
+    val valid = (!emi || (tenure != null && installment != null && installment <= (Long.MAX_VALUE - extra) / tenure)) &&
+        name.isNotBlank() && installment != null && installment > 0 && (!emi || left != null)
     val today = java.time.LocalDate.now().toEpochDay()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New recurring entry" else "Edit ${subscription.name}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (isNew) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Kind.entries.forEach { FilterChip(kind == it, { kind = it }, label = { Text(it.label) }) }
-                    }
-                }
-                OutlinedTextField(name, { name = it }, label = { Text(if (emi) "Loan name, e.g. Phone EMI" else "Name") }, singleLine = true)
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (isNew) "New recurring entry" else "Edit ${subscription.name}",
+        confirmLabel = "Save",
+        confirmEnabled = valid,
+        onDismiss = onDismiss,
+        onConfirm = {
+            onSave(
+                subscription.copy(
+                    name = name.trim(),
+                    amount = installment!!,
+                    cycle = if (emi) Cycle.MONTHLY else cycle,
+                    nextDueDate = due,
+                    anchorDay = if (due == subscription.nextDueDate && cycle == subscription.cycle) subscription.scheduleDay() else LocalDate.ofEpochDay(due).dayOfMonth,
+                    finalExtra = extra,
+                    accountId = accountId,
+                    type = if (kind == Kind.INCOME) TxnType.INCOME else TxnType.EXPENSE,
+                    remaining = if (emi) left else null,
+                    totalPayments = if (emi) tenure else null,
+                    autoAdd = autoAdd && accountId != null,
+                )
+            )
+        },
+        onDelete = if (!isNew) ({ confirmDelete = true }) else null,
+    ) {
+        if (isNew) {
+            Segments(Kind.entries.map { it.label }, kind.ordinal) { kind = Kind.entries[it] }
+        }
+        OutlinedTextField(name, { name = it }, label = { Text(if (emi) "Loan name, e.g. Phone EMI" else "Name") }, singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            amountText, { amountText = it },
+            label = { Text(if (newEmi) "Total amount to repay" else if (emi) "Monthly EMI" else "Amount") },
+            isError = amountText.isNotBlank() && amount == null,
+            supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (emi) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    amountText, { amountText = it },
-                    label = { Text(if (newEmi) "Total amount to repay" else if (emi) "Monthly EMI" else "Amount") },
-                    isError = amountText.isNotBlank() && amount == null,
-                    supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+                    tenureText, { tenureText = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Total EMIs") },
+                    isError = tenureText.isNotBlank() && tenure == null,
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
                 )
-                if (emi) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            tenureText, { tenureText = it.filter(Char::isDigit).take(3) },
-                            label = { Text("Total EMIs") },
-                            isError = tenureText.isNotBlank() && tenure == null,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            paidText, { paidText = it.filter(Char::isDigit).take(3) },
-                            label = { Text("EMIs paid") },
-                            isError = paidText.isNotBlank() && tenure != null && paid == null,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (installment != null && tenure != null && paid != null && left != null) {
-                        Text(
-                            "${formatAmount(installment, cur)} per month · $paid of $tenure paid · " +
-                                "${formatAmount(installment * paid, cur)} repaid · ${formatAmount(installment * left, cur)} left",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    } else if (tenure != null && paidText.isNotBlank() && paid == null) {
-                        Text("EMIs paid must be less than the tenure.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Cycle.entries.forEach { FilterChip(cycle == it, { cycle = it }, label = { Text(it.label) }) }
-                    }
-                }
-                DateField(if (emi) "Next EMI date" else "Next date", due, { if (it != null) due = it })
-                if (emi && due < today) {
-                    // Avoids double-counting an ongoing loan: past EMIs belong in "EMIs paid", not as new payments.
-                    Text(
-                        "This date has passed. If you already paid it, count it in EMIs paid and pick the next unpaid date" +
-                            (if (autoAdd) "; otherwise auto-add records it as a new payment now." else "."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                DropdownField(
-                    label = if (kind == Kind.INCOME) "Received in" else "Paid from",
-                    options = listOf<Account?>(null) + accounts,
-                    selected = accounts.find { it.id == accountId },
-                    optionLabel = { it?.name ?: "No account (don't record transactions)" },
-                    onSelect = { accountId = it?.id },
+                OutlinedTextField(
+                    paidText, { paidText = it.filter(Char::isDigit).take(3) },
+                    label = { Text("EMIs paid") },
+                    isError = paidText.isNotBlank() && tenure != null && paid == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Add automatically on the date", Modifier.weight(1f))
-                    Switch(checked = autoAdd && accountId != null, onCheckedChange = { autoAdd = it }, enabled = accountId != null)
-                }
-                if (!isNew) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("Delete", color = MaterialTheme.colorScheme.error)
-                    }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = valid,
-                onClick = {
-                    onSave(
-                        subscription.copy(
-                            name = name.trim(),
-                            amount = installment!!,
-                            cycle = if (emi) Cycle.MONTHLY else cycle,
-                            nextDueDate = due,
-                            accountId = accountId,
-                            type = if (kind == Kind.INCOME) TxnType.INCOME else TxnType.EXPENSE,
-                            remaining = if (emi) left else null,
-                            totalPayments = if (emi) tenure else null,
-                            autoAdd = autoAdd && accountId != null,
-                        )
-                    )
-                },
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+            if (installment != null && tenure != null && paid != null && left != null) {
+                Text(
+                    "${formatAmount(installment, cur)} per month · $paid of $tenure paid · " +
+                        "${formatAmount(installment * paid + (if (left == 0) extra else 0L), cur)} repaid · ${formatAmount(installment * left + (if (left > 0) extra else 0L), cur)} left",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (tenure != null && paidText.isNotBlank() && paid == null) {
+                Text("EMIs paid must be less than the tenure.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        } else {
+            Segments(Cycle.entries.map { it.label }, cycle.ordinal) { cycle = Cycle.entries[it] }
+        }
+        DateField(if (emi) "Next EMI date" else "Next date", due, { if (it != null) due = it })
+        if (emi && due < today) {
+            Text(
+                "This date has passed. If you already paid it, count it in EMIs paid and pick the next unpaid date" +
+                    (if (autoAdd) "; otherwise auto-add records it as a new payment now." else "."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        DropdownField(
+            label = if (kind == Kind.INCOME) "Received in" else "Paid from",
+            options = listOf<Account?>(null) + accounts,
+            selected = accounts.find { it.id == accountId },
+            optionLabel = { it?.name ?: "No account (don't record transactions)" },
+            onSelect = { accountId = it?.id },
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Add automatically on the date", Modifier.weight(1f))
+            Switch(checked = autoAdd && accountId != null, onCheckedChange = { autoAdd = it }, enabled = accountId != null)
+        }
+    }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${subscription.name}?") },
-            text = { Text("Past payments stay in your transactions.") },
-            confirmButton = {
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${subscription.name}?",
+            message = "Past payments stay in your transactions.",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
         )
     }
 }

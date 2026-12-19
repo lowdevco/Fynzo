@@ -1,5 +1,7 @@
 package com.lowdevco.fynzo.ui.dashboard
 
+import com.lowdevco.fynzo.data.dueAmount
+import com.lowdevco.fynzo.data.scheduleDay
 import com.lowdevco.fynzo.data.Subscription
 import com.lowdevco.fynzo.data.TxnRow
 import com.lowdevco.fynzo.data.TxnType
@@ -59,7 +61,7 @@ fun spendingChanges(rows: List<TxnRow>, today: LocalDate, top: Int = 3, minPerce
     val beforeBy = before.groupBy { it.txn.categoryId }.mapValues { (_, l) -> l.sumOf { it.txn.amount } }
     val changes = now.groupBy { it.txn.categoryId }
         .mapNotNull { (id, l) ->
-            val b = beforeBy[id] ?: return@mapNotNull null
+            val b = beforeBy[id]?.takeIf { it > 0 } ?: return@mapNotNull null
             SpendChange(l[0].categoryName ?: "Uncategorised", l.sumOf { it.txn.amount }, b)
         }
         .filter { kotlin.math.abs(it.percent) >= minPercent }
@@ -90,8 +92,8 @@ fun forecastMonthEnd(balance: Long, rows: List<TxnRow>, recurring: List<Subscrip
         var due = s.nextDueDate
         var left = s.remaining ?: Int.MAX_VALUE
         while (due <= end.toEpochDay() && left > 0) {
-            if (due > today.toEpochDay()) if (s.type == TxnType.INCOME) income += s.amount else bills += s.amount
-            due = nextDue(due, s.cycle)
+            if (due > today.toEpochDay()) if (s.type == TxnType.INCOME) income += s.dueAmount(left) else bills += s.dueAmount(left)
+            due = nextDue(due, s.cycle, s.scheduleDay())
             left--
         }
     }

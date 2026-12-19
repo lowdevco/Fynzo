@@ -9,16 +9,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -26,7 +21,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.Summary
+import com.lowdevco.fynzo.ui.EmptyPanel
+import com.lowdevco.fynzo.withDockSpace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,36 +86,63 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
     val all by vm.all.collectAsStateWithLifecycle()
     val jars = all.filter { it.account.type == AccountType.GOAL }
     val everyday = all.filter { it.account.type.isEveryday }.map { it.account }
+    var viewing by remember { mutableStateOf<AccountWithBalance?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
+    var deletingJar by remember { mutableStateOf<Account?>(null) }
     var moving by remember { mutableStateOf<Move?>(null) }
     val cur = appCurrency
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Savings Jars") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { editing = Account(name = "", type = AccountType.GOAL, openingBalance = 0, currency = cur) }) {
-                Icon(Icons.Filled.Add, contentDescription = "Add savings jar")
-            }
-        },
+        topBar = { PageHeader("Savings Jars", onBack, action = "Add", onAction = {
+            editing = Account(name = "", type = AccountType.GOAL, openingBalance = 0, currency = cur)
+        }) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
-                Text(
-                    if (jars.isEmpty()) "Set money aside for a phone, a trip or an emergency fund. Moving money into a jar takes it out of your spendable balance; take it out any time."
-                    else "In jars: ${formatAmount(jars.sumOf { it.balance }, cur)}",
-                    Modifier.padding(16.dp),
-                    style = if (jars.isEmpty()) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
-                )
+                if (jars.isEmpty()) {
+                    EmptyPanel("Start a savings jar", "Tap Add to set a goal. Money in jars stays separate from your spending balance.", com.lowdevco.fynzo.R.drawable.ic_jars)
+                } else Summary("Saved in jars", formatAmount(jars.sumOf { it.balance }, cur))
             }
-            items(jars, key = { it.account.id }) { row -> JarCard(row, { editing = row.account }, { moving = AddTo(row) }, { moving = TakeOut(row) }) }
+            items(jars, key = { it.account.id }) { row -> JarCard(row, { viewing = row }, { moving = AddTo(row) }, { moving = TakeOut(row) }) }
         }
+    }
+
+    viewing?.let { row ->
+        val jar = row.account
+        val saved = row.balance
+        val target = jar.targetAmount
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = jar.name,
+            heroValue = formatAmount(saved, cur),
+            heroSubtitle = target?.takeIf { it > 0 }?.let { t ->
+                val pct = (saved * 100 / t).coerceIn(0, 100)
+                "$pct% of ${formatAmount(t, cur)}"
+            } ?: "Savings jar",
+            heroColor = MaterialTheme.colorScheme.primary,
+            badge = "Savings Jar",
+            details = buildList {
+                add("Saved" to formatAmount(saved, cur))
+                target?.takeIf { it > 0 }?.let {
+                    add("Goal" to formatAmount(it, cur))
+                    add("Remaining" to if (saved >= it) "Goal reached" else formatAmount(it - saved, cur))
+                }
+                jar.deadline?.let { add("Deadline" to LocalDate.ofEpochDay(it).format(DayFormat)) }
+            },
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = jar },
+            onDelete = { viewing = null; deletingJar = jar },
+            extraActionLabel = "Add money",
+            onExtraAction = { viewing = null; moving = AddTo(row) },
+        )
+    }
+
+    deletingJar?.let { jar ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${jar.name}?",
+            message = "Money you moved into this jar goes back to the accounts it came from.",
+            onDismiss = { deletingJar = null },
+            onConfirm = { vm.delete(jar.id); deletingJar = null },
+        )
     }
 
     editing?.let { jar ->
@@ -152,7 +177,12 @@ private fun JarCard(row: AccountWithBalance, onEdit: () -> Unit, onAdd: () -> Un
     val (jar, saved) = row
     val cur = appCurrency
     val target = jar.targetAmount
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clickable(onClick = onEdit)) {
+    androidx.compose.material3.Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clickable(onClick = onEdit),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row {
                 Text(jar.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -191,46 +221,44 @@ private fun JarDialog(jar: Account, isNew: Boolean, onDismiss: () -> Unit, onSav
     val start = if (startText.isBlank()) 0L else parseAmount(startText, cur)?.takeIf { it >= 0 }
     val valid = name.isNotBlank() && (targetText.isBlank() || target != null) && start != null
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New savings jar" else "Edit ${jar.name}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Emergency fund") }, singleLine = true)
-                OutlinedTextField(
-                    targetText, { targetText = it },
-                    label = { Text("Target (optional)") },
-                    isError = targetText.isNotBlank() && target == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                OutlinedTextField(
-                    startText, { startText = it },
-                    label = { Text("Already saved elsewhere (optional)") },
-                    isError = start == null,
-                    supportingText = { Text("Money not in any Fynzo account. To move money from an account, use Add money.") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                DateField("Deadline", deadline, { deadline = it }, allowClear = true)
-                if (!isNew) TextButton(onClick = { confirmDelete = true }) { Text("Delete jar", color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = { onSave(jar.copy(name = name.trim(), targetAmount = target, openingBalance = start!!, deadline = deadline)) }) {
-                Text("Save")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (isNew) "New savings jar" else "Edit ${jar.name}",
+        confirmLabel = "Save",
+        confirmEnabled = valid,
+        onDismiss = onDismiss,
+        onConfirm = { onSave(jar.copy(name = name.trim(), targetAmount = target, openingBalance = start!!, deadline = deadline)) },
+        onDelete = if (!isNew) ({ confirmDelete = true }) else null,
+    ) {
+        OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. Emergency fund") }, singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+            targetText, { targetText = it },
+            label = { Text("Target (optional)") },
+            isError = targetText.isNotBlank() && target == null,
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            startText, { startText = it },
+            label = { Text("Already saved elsewhere (optional)") },
+            isError = start == null,
+            supportingText = { Text("Money not in any Fynzo account. To move money from an account, use Add money.") },
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DateField("Deadline", deadline, { deadline = it }, allowClear = true)
+    }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${jar.name}?") },
-            text = { Text("Money you moved into this jar goes back to the accounts it came from.") },
-            confirmButton = { TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${jar.name}?",
+            message = "Money you moved into this jar goes back to the accounts it came from.",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
         )
     }
 }

@@ -4,26 +4,17 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,7 +22,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.ProfileAvatar
+import com.lowdevco.fynzo.ui.Panel
+import kotlinx.coroutines.flow.first
+import com.lowdevco.fynzo.ui.PageColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,9 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -77,19 +69,31 @@ class ProfileViewModel(private val app: FynzoApp) : ViewModel() {
     val syncOn = s.syncOn.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val lastSync = s.lastSync.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val status = s.syncStatus.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    /** Messages from sign-in or deleting Drive data. */
+    /** Messages from sign-in. */
     val message = MutableStateFlow<String?>(null)
-    val photoVersion = MutableStateFlow(0)
 
     /** After Google says yes: read the profile, save the photo, start syncing. */
     fun onSignedIn(token: String) = viewModelScope.launch {
         message.value = try {
             withContext(Dispatchers.IO) {
                 val (name, email, photo) = Drive(token).profile()
-                photo?.let { url -> runCatching { profilePhoto(app).writeBytes(URL(url).readBytes()) } }
+                val file = profilePhoto(app)
+                // A missing photo must never expose the previously signed-in person's picture.
+                if (s.profile.first()?.email != email && file.exists()) check(file.delete())
+                photo?.let { url ->
+                    try {
+                        val bytes = URL(url).openConnection().apply {
+                            connectTimeout = 6000
+                            readTimeout = 6000
+                        }.getInputStream().use { it.readBytes() }
+                        if (BitmapFactory.decodeByteArray(bytes, 0, bytes.size) != null) file.writeBytes(bytes)
+                    } catch (_: java.io.IOException) {
+                        // Sign-in still works offline with a cached picture or initial.
+                    }
+                }
                 s.signedIn(email, name)
             }
-            photoVersion.value++
+            app.photoRevision.value++
             null
         } catch (e: Exception) {
             "Couldn't read your Google profile: ${e.message}"
@@ -108,28 +112,16 @@ class ProfileViewModel(private val app: FynzoApp) : ViewModel() {
     fun signOut() = viewModelScope.launch {
         s.signOut()
         profilePhoto(app).delete()
-        photoVersion.value++
+        app.photoRevision.value++
     }
 
-    /** Removes Fynzo's file from the user's Drive (their phone keeps its data) and turns sync off. */
-    fun deleteDriveData() = viewModelScope.launch {
-        message.value = withContext(Dispatchers.IO) {
-            try {
-                val token = GoogleAuth.tokenSilently(app) ?: return@withContext "Sign in again first."
-                val drive = Drive(token)
-                drive.findFile()?.let { drive.delete(it) }
-                s.setSyncOn(false)
-                "Fynzo's data was deleted from your Google Drive. Sync is off."
-            } catch (e: Exception) {
-                "Couldn't delete it: ${e.message}"
-            }
-        }
-    }
+    val deleting = app.dataActionRunning
 
     companion object {
         val Factory = viewModelFactory { initializer { ProfileViewModel(this[APPLICATION_KEY] as FynzoApp) } }
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,10 +131,8 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
     val lastSync by vm.lastSync.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
-    val photoVersion by vm.photoVersion.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val app = context.applicationContext as FynzoApp
-    var confirmDelete by remember { mutableStateOf(false) }
+    val deleting by vm.deleting.collectAsStateWithLifecycle()
 
     // Google shows its own account picker and consent screen when needed.
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -161,66 +151,74 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Profile & sync") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-            )
-        },
+        topBar = { PageHeader("Profile & sync", onBack, showProfile = false) },
     ) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PageColumn(padding) {
             val p = profile
             if (p == null) {
-                Text("Fynzo works fully offline without an account.", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Sign in with Google to back up and sync between phones. Your data goes only to a hidden Fynzo folder in your own Google Drive: " +
-                        "no Fynzo server, nobody else can see it, and Fynzo can't see the rest of your Drive. Syncing happens whenever you're online.",
-                )
-                Button(onClick = ::signIn) { Text("Sign in with Google") }
+                Panel {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ProfileAvatar(60.dp)
+                        Text("Keep your records in sync", style = MaterialTheme.typography.titleMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Text(
+                            "Use Fynzo offline or sign in to sync across devices. Fynzo only accesses its own folder in Google Drive.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Button(
+                            onClick = ::signIn,
+                            enabled = !deleting,
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                        ) { Text("Sign in with Google") }
+                    }
+                }
             } else {
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        val photo = remember(photoVersion) { profilePhoto(app).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) } }
-                        if (photo != null) {
-                            Image(photo.asImageBitmap(), contentDescription = "Profile photo", Modifier.size(56.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                        } else {
-                            Icon(Icons.Filled.AccountCircle, contentDescription = null, Modifier.size(56.dp))
-                        }
-                        Column {
-                            Text(p.name, style = MaterialTheme.typography.titleLarge)
-                            Text(p.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                Panel {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ProfileAvatar(64.dp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(p.name, style = MaterialTheme.typography.titleLarge)
+                        Text(p.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 var name by remember(p.name) { mutableStateOf(p.name) }
                 OutlinedTextField(
-                    name, { name = it },
+                    name, { name = it }, enabled = !deleting,
                     label = { Text("Your name in Fynzo") },
                     supportingText = { Text("Only changes it here, not in your Google account.") },
                     singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 LaunchedEffect(name) { if (name.isNotBlank() && name != p.name) vm.setName(name.trim()) }
 
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Sync with Google Drive", style = MaterialTheme.typography.titleMedium)
-                        Text("Automatic whenever you're online. Offline, everything still works.", style = MaterialTheme.typography.bodySmall)
+                Panel {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Sync with Google Drive", style = MaterialTheme.typography.titleMedium)
+                            Text("Automatic whenever you're online. Offline, everything still works.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(enabled = !deleting, checked = syncOn, onCheckedChange = vm::setSyncOn)
                     }
-                    Switch(checked = syncOn, onCheckedChange = vm::setSyncOn)
+                    Text(
+                        status ?: lastSync?.let { "Last synced ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))}" }
+                            ?: if (syncOn) "Waiting for the first sync…" else "Sync is off.",
+                        color = if (status != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (status?.contains("Sign in again") == true) Button(onClick = ::signIn) { Text("Sign in again") }
+                    OutlinedButton(onClick = vm::syncNow, enabled = syncOn && !deleting) { Text("Sync now") }
                 }
-                Text(
-                    status ?: lastSync?.let { "Last synced ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))}" }
-                        ?: if (syncOn) "Waiting for the first sync…" else "Sync is off.",
-                    color = if (status != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (status?.contains("Sign in again") == true) Button(onClick = ::signIn) { Text("Sign in again") }
-                OutlinedButton(onClick = vm::syncNow, enabled = syncOn) { Text("Sync now") }
-
-                HorizontalDivider()
-                TextButton(onClick = vm::signOut) { Text("Sign out (keeps data on this phone)") }
-                TextButton(onClick = { confirmDelete = true }) { Text("Delete my Fynzo data from Google Drive", color = MaterialTheme.colorScheme.error) }
+                TextButton(enabled = !deleting, onClick = vm::signOut) { Text("Sign out (keeps data on this phone)") }
                 Text(
                     "You can also remove Fynzo's access any time at myaccount.google.com/connections.",
                     style = MaterialTheme.typography.bodySmall,
@@ -229,15 +227,5 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
             }
             message?.let { Text(it) }
         }
-    }
-
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete Fynzo's data from Drive?") },
-            text = { Text("The synced copy in your Google Drive is deleted and sync turns off. Data on this phone stays. Other phones keep their own copies.") },
-            confirmButton = { TextButton(onClick = { vm.deleteDriveData(); confirmDelete = false }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
     }
 }

@@ -27,6 +27,7 @@ class CreditCardTest {
             Txn(accountId = "c", amount = 200, type = TxnType.EXPENSE, date = day(2026, 12, 15)), // on statement day: last cycle
             Txn(accountId = "other", amount = 999, type = TxnType.EXPENSE, date = day(2026, 12, 17)),
             Txn(accountId = "c", amount = 50, type = TxnType.INCOME, date = day(2026, 12, 17)), // refund, not spend
+            Txn(accountId = "c", amount = 500, type = TxnType.EXPENSE, date = day(2026, 12, 17), deletedAt = 1L), // deleted: ignored
         )
         assertEquals(CardStatus(300, 900, day(2027, 1, 5)), cardStatus(card, txns, today))
     }
@@ -68,5 +69,21 @@ class NetWorthTest {
         )
         assertEquals(NetWorth(everyday = 8_000, fds = 107_186, jars = 3_000, assets = 5_000, owedToYou = 600, youOwe = 700, loans = 10_000), nw)
         assertEquals(113_086L, nw.total)
+    }
+
+    @Test fun includesEmiFinalExtraOnlyWhilePaymentsRemain() {
+        val nw = netWorth(
+            accounts = emptyList(),
+            assets = emptyList(),
+            debts = emptyList(),
+            recurring = listOf(
+                Subscription(name = "Active EMI", amount = 1_000, finalExtra = 250, cycle = Cycle.MONTHLY, nextDueDate = 0, remaining = 2),
+                Subscription(name = "Paid EMI", amount = 1_000, finalExtra = 250, cycle = Cycle.MONTHLY, nextDueDate = 0, remaining = 0),
+            ),
+            fdFlows = emptyList(),
+            today = 0,
+        )
+        assertEquals(2_250L, nw.loans)
+        assertEquals(-2_250L, nw.total)
     }
 }

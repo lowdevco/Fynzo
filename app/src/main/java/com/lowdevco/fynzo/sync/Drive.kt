@@ -8,6 +8,7 @@ import java.net.URLEncoder
 
 /** Thrown when Google says the access token is no longer valid; the user has to sign in again. */
 class SignInNeeded : Exception()
+class DriveConflict : IOException()
 
 /**
  * The few Google Drive / profile calls Fynzo makes, straight from the phone (no server).
@@ -16,23 +17,21 @@ class SignInNeeded : Exception()
 class Drive(private val token: String) {
     private val fileName = "fynzo-sync.json"
 
-    private fun call(url: String, method: String = "GET", body: ByteArray? = null, contentType: String? = null): String {
+    private fun call(url: String, method: String = "GET", body: ByteArray? = null, contentType: String? = null, etag: String? = null): String {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 15_000
             c.readTimeout = 30_000
-            // HttpURLConnection can't send PATCH; Google APIs accept POST with this override header.
-            if (method == "PATCH") {
-                c.requestMethod = "POST"
-                c.setRequestProperty("X-HTTP-Method-Override", "PATCH")
-            } else c.requestMethod = method
+            c.requestMethod = method
             c.setRequestProperty("Authorization", "Bearer $token")
+            if (etag != null) c.setRequestProperty("If-Match", etag)
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", contentType)
                 c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
+            if (code == 412) throw DriveConflict()
             if (code == 401) throw SignInNeeded()
             if (code !in 200..299) throw IOException("Google Drive replied $code")
             return c.inputStream.use { it.readBytes().decodeToString() }
@@ -47,18 +46,26 @@ class Drive(private val token: String) {
         return Triple(j.optString("name"), j.optString("email"), j.optString("picture").ifBlank { null })
     }
 
-    fun findFile(): String? {
+    fun findFiles(): List<String> {
         val q = URLEncoder.encode("name = '$fileName'", "UTF-8")
-        val files = JSONObject(call("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id)&q=$q"))
-            .getJSONArray("files")
-        return if (files.length() > 0) files.getJSONObject(0).getString("id") else null
+        val page = JSONObject(call("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=nextPageToken,files(id)&q=$q"))
+        if (page.has("nextPageToken")) throw IOException("Too many sync files")
+        val files = page.getJSONArray("files")
+        return List(files.length()) { files.getJSONObject(it).getString("id") }.sorted()
+    }
+
+    // v2 exposes the file ETag for conditional media updates.
+    fun revision(id: String): String {
+        val metadata = call("https://www.googleapis.com/drive/v2/files/$id?fields=etag")
+        return JSONObject(metadata).getString("etag").takeIf { it.isNotBlank() }
+            ?: throw IOException("Missing Drive revision")
     }
 
     fun download(id: String): String = call("https://www.googleapis.com/drive/v3/files/$id?alt=media")
 
-    fun upload(id: String?, content: String) {
+    fun upload(id: String?, content: String, revision: String?) {
         if (id != null) {
-            call("https://www.googleapis.com/upload/drive/v3/files/$id?uploadType=media", "PATCH", content.toByteArray(), "application/json")
+            call("https://www.googleapis.com/upload/drive/v2/files/$id?uploadType=media", "PUT", content.toByteArray(), "application/json", requireNotNull(revision))
             return
         }
         val boundary = "fynzo-boundary"

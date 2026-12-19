@@ -52,6 +52,19 @@ class BackupTest {
         assertEquals(1, db.budgets().forMonth("2026-12").size)
     }
 
+    @Test fun localResetRemovesAllRecordsAndReseedsCategories() = runBlocking {
+        val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 50)
+        db.accounts().upsert(bank)
+        db.subscriptions().upsert(Subscription(name = "Rent", amount = 10, cycle = Cycle.MONTHLY, nextDueDate = 100))
+        db.categories().upsert(Category(name = "Private", type = CategoryType.EXPENSE, color = 1))
+        db.resetFinancialData()
+        val tables = org.json.JSONObject(exportBackup(db)).getJSONObject("tables")
+        for (table in Tables - "categories") assertEquals(0, tables.getJSONArray(table).length())
+        val categories = db.categories().observeAll().first()
+        assertEquals(11, categories.size)
+        assertEquals(true, categories.all { it.id.startsWith("default-") })
+    }
+
     @Test fun badFilesChangeNothing() = runBlocking {
         db.accounts().upsert(Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 1000))
         val before = snapshot()
@@ -61,6 +74,12 @@ class BackupTest {
         assertThrows(BackupException::class.java) {
             restoreBackup(db, """{"format":"fynzo-backup","schemaVersion":99,"tables":{}}""")
         }
+        val incomplete = org.json.JSONObject(exportBackup(db))
+        incomplete.getJSONObject("tables").remove("transactions")
+        assertThrows(BackupException::class.java) { restoreBackup(db, incomplete.toString()) }
+        val malformed = org.json.JSONObject(exportBackup(db))
+        malformed.getJSONObject("tables").getJSONArray("accounts").getJSONObject(0).remove("openingBalance")
+        assertThrows(BackupException::class.java) { restoreBackup(db, malformed.toString()) }
         // Valid header but a broken row: the delete must be rolled back too.
         assertThrows(BackupException::class.java) {
             restoreBackup(db, """{"format":"fynzo-backup","schemaVersion":3,"tables":{"accounts":[{"id":"x","nope":1}]}}""")

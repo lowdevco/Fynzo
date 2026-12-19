@@ -29,4 +29,12 @@ class MoneyTest {
     @Test fun formatsWithCurrency() {
         assertEquals("₹1,234.56", formatAmount(123456, "INR", Locale.US))
     }
+
+    @Test fun rejectsAmbiguousGrouping() {
+        for (input in listOf("12,50", "1,,000", "1e5", "1,000,12", "10.2,0", "1,")) {
+            assertNull(input, parseAmount(input, "INR"))
+        }
+        assertEquals(12345678L, parseAmount("1,23,456.78", "INR")) // Indian grouping
+        assertEquals(12345678L, parseAmount("123,456.78", "INR"))
+    }
 }

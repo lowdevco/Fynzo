@@ -29,7 +29,7 @@ data class CardStatus(val cycleSpend: Long, val owed: Long, val dueDate: Long?, 
 
 fun cardStatus(card: AccountWithBalance, expenses: List<Txn>, today: Long, fdBalance: Long? = null): CardStatus {
     val from = card.account.statementDay?.let { lastStatementDate(it, today) + 1 } ?: (today - 30)
-    val spend = expenses.filter { it.accountId == card.account.id && it.type == TxnType.EXPENSE && it.date in from..today }
+    val spend = expenses.filter { it.deletedAt == null && it.accountId == card.account.id && it.type == TxnType.EXPENSE && it.date in from..today }
         .sumOf { it.amount }
     return CardStatus(
         spend, (-card.balance).coerceAtLeast(0), card.account.dueDay?.let { nextCardDueDate(it, today) }, cardLimit(card.account, fdBalance),

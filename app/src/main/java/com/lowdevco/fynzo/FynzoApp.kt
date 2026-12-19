@@ -20,6 +20,18 @@ class FynzoApp : Application() {
     /** For app-wide background work that outlives screens. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Call on IO with SyncWorker.syncLock held and sync disabled. */
+    fun clearLocalRecords() {
+        db.resetFinancialData()
+        getSystemService(android.app.NotificationManager::class.java)
+            .cancel(com.lowdevco.fynzo.work.NOTIFICATION_ID)
+    }
+
+    // Shared so reopening Settings or Profile cannot start a competing operation.
+    val dataActionRunning = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    val photoRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
     @Volatile private var syncOn = false
 
     override fun onCreate() {

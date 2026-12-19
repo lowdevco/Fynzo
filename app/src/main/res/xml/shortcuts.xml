@@ -4,7 +4,7 @@
     <shortcut
         android:shortcutId="add_transaction"
         android:enabled="true"
-        android:icon="@android:drawable/ic_input_add"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_add">
         <intent
             android:action="com.lowdevco.fynzo.ADD_TRANSACTION"

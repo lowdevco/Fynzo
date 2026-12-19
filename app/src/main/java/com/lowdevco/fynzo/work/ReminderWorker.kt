@@ -1,5 +1,6 @@
 package com.lowdevco.fynzo.work
 
+import com.lowdevco.fynzo.data.dueAmount
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -29,7 +30,7 @@ import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 
 private const val CHANNEL_ID = "bill_reminders"
-private const val NOTIFICATION_ID = 1
+internal const val NOTIFICATION_ID = 1
 
 /**
  * One line per thing due today or tomorrow: recurring entries, credit-card bills with money owed,
@@ -54,7 +55,7 @@ fun reminderLines(
         val due = dueLabel(d.dueDate ?: today, today)
         if (d.direction == DebtDirection.LENT) "${d.person} owes you $left, $due" else "Repay ${d.person} $left, $due"
     }
-    return recurring.map { "${it.name} (${money(it.amount)}) is ${dueLabel(it.nextDueDate, today)}" } + cards + people
+    return recurring.map { "${it.name} (${money(it.dueAmount())}) is ${dueLabel(it.nextDueDate, today)}" } + cards + people
 }
 
 /** Runs about once a day: adds auto-add entries that came due, then posts one notification for what is due today or tomorrow. */

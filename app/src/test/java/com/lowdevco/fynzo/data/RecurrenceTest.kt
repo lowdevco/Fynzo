@@ -57,6 +57,12 @@ class RecurrenceTest {
             lines,
         )
     }
+
+    @Test fun shortMonthDoesNotChangeSchedule() {
+        val feb = nextDue(day(2027, 1, 31), Cycle.MONTHLY, 31)
+        assertEquals(day(2027, 3, 31), nextDue(feb, Cycle.MONTHLY, 31))
+        assertEquals(day(2027, 3, 28), nextDue(feb, Cycle.MONTHLY, 28))
+    }
 }
 
 class EmiProgressTest {
@@ -69,5 +75,13 @@ class EmiProgressTest {
         // EMIs saved before tenure existed still show what's left.
         assertEquals(EmiProgress(null, null, 8, null, 20_000), emiProgress(emi.copy(totalPayments = null)))
         assertEquals(null, emiProgress(emi.copy(remaining = null))) // not an EMI
+    }
+
+    @Test fun finalEmiPaymentClearsBalance() {
+        val s = Subscription(name = "Test", amount = 33, remaining = 3, totalPayments = 3,
+            nextDueDate = 1, cycle = Cycle.MONTHLY, finalExtra = 1)
+        assertEquals(100L, (1..3).sumOf { s.dueAmount(it) })
+        assertEquals(34L, emiProgress(s.copy(remaining = 1))!!.outstanding)
+        assertEquals(100L, emiProgress(s.copy(remaining = 0))!!.repaid)
     }
 }

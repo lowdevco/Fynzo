@@ -16,7 +16,11 @@ internal const val FORMAT = "fynzo-backup"
 class BackupException(message: String) : Exception(message)
 
 /** The whole database as JSON text. */
-fun exportBackup(db: FynzoDatabase): String {
+fun exportBackup(db: FynzoDatabase): String = db.runInTransaction(java.util.concurrent.Callable {
+    snapshot(db)
+})
+
+private fun snapshot(db: FynzoDatabase): String {
     val sql = db.openHelper.readableDatabase
     val tables = JSONObject()
     for (table in Tables) {
@@ -62,7 +66,7 @@ fun restoreBackup(db: FynzoDatabase, json: String) {
     if (root.optInt("schemaVersion") > sql.version) {
         throw BackupException("This backup is from a newer version of Fynzo. Update the app first.")
     }
-    val tables = root.optJSONObject("tables") ?: throw BackupException("The backup has no data.")
+    val tables = validateTables(db, root)
 
     db.runInTransaction {
         // Children first so nothing points at a deleted row mid-way.
@@ -81,6 +85,82 @@ fun restoreBackup(db: FynzoDatabase, json: String) {
         // Older backups still have goals and FD assets in their v2 form.
         if (root.optInt("schemaVersion") < 3) moveLegacyGoalsAndFds(sql)
     }
+}
+
+// All supported schemas are additive. Require even empty arrays and explicit nulls
+// as written by exportBackup, but exclude fields introduced after the source version.
+internal fun validateTables(db: FynzoDatabase, root: JSONObject): JSONObject {
+    val version = root.opt("schemaVersion") as? Int ?: throw BackupException("Missing backup version.")
+    val sql = db.openHelper.readableDatabase
+    if (version !in 1..sql.version) throw BackupException("Unsupported backup version.")
+    val tables = root.optJSONObject("tables") ?: throw BackupException("Missing backup tables.")
+    val required = if (version == 1) Tables.take(6) else Tables
+    if (tables.length() != required.size) throw BackupException("Incomplete backup.")
+    for (table in required) {
+        var at: JSONObject? = null
+        var index = -1
+        fun invalid(): Nothing {
+            val label = at?.let { r -> listOf("name", "person").firstNotNullOfOrNull { r.optString(it).ifBlank { null } } }
+            val where = if (index < 0) "" else " (record ${index + 1}${label?.let { ": \"$it\"" } ?: ""})"
+            throw BackupException("Invalid or incomplete $table data$where.")
+        }
+        val rows = tables.optJSONArray(table) ?: invalid()
+        val omitted = buildSet {
+            if (table == "accounts") {
+                if (version < 2) addAll(listOf("statementDay", "dueDay"))
+                if (version < 3) addAll(listOf("creditLimit", "securedByFdId", "fdLimitPercent",
+                    "interestRate", "startDate", "maturityDate", "targetAmount", "deadline"))
+            }
+            if (table == "subscriptions") {
+                if (version < 2) addAll(listOf("type", "categoryId", "remaining", "autoAdd"))
+                if (version < 4) add("totalPayments")
+                if (version < 5) addAll(listOf("anchorDay", "finalExtra"))
+            }
+        }
+        val columns = mutableMapOf<String, String>()
+        val mandatory = mutableSetOf<String>()
+        sql.query("PRAGMA table_info($table)").use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(1)
+                if (name in omitted) continue
+                columns[name] = cursor.getString(2)
+                if (cursor.getInt(3) == 1) mandatory.add(name)
+            }
+        }
+        val ids = mutableSetOf<String>()
+        for (i in 0 until rows.length()) {
+            index = i
+            val row = rows.optJSONObject(i) ?: invalid()
+            at = row
+            if (row.length() != columns.size || row.optString("id").isBlank() || !ids.add(row.optString("id"))) invalid()
+            for ((name, type) in columns) {
+                val value = row.opt(name) ?: invalid()
+                when {
+                    value === JSONObject.NULL -> if (name in mandatory) invalid()
+                    type == "INTEGER" -> if (value !is Long && value !is Int) invalid()
+                    else -> if (value !is String) invalid()
+                }
+            }
+            when (table) {
+                "accounts" -> {
+                    if (AccountType.entries.none { it.name == row.optString("type") }) invalid()
+                    if (runCatching { java.util.Currency.getInstance(row.getString("currency")) }.isFailure) invalid()
+                }
+                "categories" -> if (CategoryType.entries.none { it.name == row.optString("type") }) invalid()
+                "transactions" -> if (TxnType.entries.none { it.name == row.optString("type") }) invalid()
+                "debts" -> if (DebtDirection.entries.none { it.name == row.optString("direction") }) invalid()
+                "assets" -> if (AssetKind.entries.none { it.name == row.optString("kind") }) invalid()
+            }
+            if (table == "subscriptions") {
+                if (version >= 2 && row.optString("type") !in listOf("EXPENSE", "INCOME")) invalid()
+                val extra = row.optLong("finalExtra", 0)
+                if (!row.isNull("anchorDay") && row.optLong("anchorDay") !in 1L..31L) invalid()
+                if (extra !in 0L..599L || row.optLong("amount") !in 1L..(Long.MAX_VALUE - extra)) invalid()
+                if (Cycle.entries.none { it.name == row.optString("cycle") }) invalid()
+            }
+        }
+    }
+    return tables
 }
 
 /** One exported row back into insertable values. */

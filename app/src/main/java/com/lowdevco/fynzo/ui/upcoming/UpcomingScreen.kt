@@ -7,23 +7,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
+import com.lowdevco.fynzo.ui.Segments
+import com.lowdevco.fynzo.ui.RecordRow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.EmptyPanel
+import com.lowdevco.fynzo.withDockSpace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,23 +74,22 @@ fun UpcomingScreen(onBack: () -> Unit, vm: UpcomingViewModel = viewModel(factory
     val items = inputs.build({ formatAmount(it, cur) }, today + days)
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Upcoming") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-            )
-        },
+        topBar = { PageHeader("Upcoming", onBack) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(7 to "7 days", 30 to "30 days", 90 to "90 days").forEach { (d, label) ->
-                        FilterChip(days == d, { vm.days.value = d }, label = { Text(label) })
-                    }
+                val ranges = listOf(7, 30, 90)
+                Segments(ranges.map { "$it days" }, ranges.indexOf(days), Modifier.padding(horizontal = 16.dp)) {
+                    vm.days.value = ranges[it]
                 }
             }
             item {
-                Card(Modifier.fillMaxWidth().padding(16.dp)) {
+                androidx.compose.material3.Surface(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+                ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row {
                             Text("Coming in", Modifier.weight(1f))
@@ -113,7 +108,7 @@ fun UpcomingScreen(onBack: () -> Unit, vm: UpcomingViewModel = viewModel(factory
                 }
             }
             if (items.isEmpty()) {
-                item { Text("Nothing due in the next $days days.", Modifier.padding(16.dp)) }
+                item { EmptyPanel("Nothing due", "No scheduled payments in the next $days days.", com.lowdevco.fynzo.R.drawable.ic_upcoming) }
             }
             var running = inputs.balance
             items.groupBy { it.date }.forEach { (day, dayItems) ->
@@ -139,7 +134,7 @@ fun UpcomingScreen(onBack: () -> Unit, vm: UpcomingViewModel = viewModel(factory
 @Composable
 fun UpcomingRow(item: Upcoming) {
     val cur = appCurrency
-    ListItem(
+    RecordRow(
         headlineContent = { Text(item.title) },
         supportingContent = {
             Text(
@@ -154,7 +149,5 @@ fun UpcomingRow(item: Upcoming) {
                 else -> Unit
             }
         },
-        // Transparent so the row blends into the Home card as well as the plain page.
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }

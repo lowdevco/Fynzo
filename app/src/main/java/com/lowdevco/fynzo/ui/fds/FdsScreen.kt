@@ -11,23 +11,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.Summary
+import com.lowdevco.fynzo.ui.EmptyPanel
+import com.lowdevco.fynzo.withDockSpace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,42 +102,36 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
     val flows by vm.flows.collectAsStateWithLifecycle()
     val fds = all.filter { it.account.type == AccountType.FD }
     val everyday = all.filter { it.account.type.isEveryday }.map { it.account }
+    var viewing by remember { mutableStateOf<AccountWithBalance?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
+    var deletingFd by remember { mutableStateOf<Account?>(null) }
     var action by remember { mutableStateOf<Action?>(null) }
     val cur = appCurrency
     val today = today()
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Fixed deposits") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = {
-                editing = Account(name = "", type = AccountType.FD, openingBalance = 0, currency = cur, startDate = today)
-            }) { Icon(Icons.Filled.Add, contentDescription = "Add fixed deposit") }
-        },
+        topBar = { PageHeader("Fixed deposits", onBack, action = "Add", onAction = {
+            editing = Account(name = "", type = AccountType.FD, openingBalance = 0, currency = cur, startDate = today)
+        }) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
                 val open = fds.filter { it.balance > 0 }
-                Text(
-                    if (fds.isEmpty()) "Track your FDs: amount, interest rate and maturity. Fynzo estimates the value with quarterly compounding, like Indian banks."
-                    else "FDs worth about ${formatAmount(open.sumOf { fdValue(it.account, flows, today) }, cur)} today",
-                    Modifier.padding(16.dp),
-                    style = if (fds.isEmpty()) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
-                )
+                if (fds.isEmpty()) {
+                    EmptyPanel("No fixed deposits", "Tap Add to track interest and maturity. Estimates use quarterly compounding.", com.lowdevco.fynzo.R.drawable.ic_fds)
+                } else Summary("Estimated value today", formatAmount(open.sumOf { fdValue(it.account, flows, today) }, cur))
             }
             items(fds, key = { it.account.id }) { row ->
                 val fd = row.account
                 val closed = row.balance <= 0
                 val value = fdValue(fd, flows, today)
                 val cards = all.filter { it.account.securedByFdId == fd.id }.map { it.account.name }
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clickable { editing = fd }) {
+                androidx.compose.material3.Surface(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).clickable { viewing = row },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+                ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row {
                             Text(fd.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -169,6 +161,43 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
                 }
             }
         }
+    }
+
+    viewing?.let { row ->
+        val fd = row.account
+        val closed = row.balance <= 0
+        val value = fdValue(fd, flows, today)
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = fd.name,
+            heroValue = if (closed) "Closed" else formatAmount(value, cur),
+            heroSubtitle = if (closed) "Fixed deposit closed" else "Estimated value today",
+            heroColor = if (closed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+            badge = if (closed) "Closed" else "Fixed Deposit",
+            details = buildList {
+                add("Deposited" to formatAmount(row.balance.coerceAtLeast(0), cur))
+                fd.interestRate?.let { add("Interest rate" to "${amountInputText(it.toLong(), "INR")}% p.a.") }
+                if (!closed && value > row.balance) add("Interest so far" to "≈ ${formatAmount(value - row.balance, cur)}")
+                fd.startDate?.let { add("Start date" to LocalDate.ofEpochDay(it).format(DayFormat)) }
+                fd.maturityDate?.let { m ->
+                    val atMat = fdValue(fd, flows, m)
+                    add("Maturity" to "${LocalDate.ofEpochDay(m).format(DayFormat)} (≈ ${formatAmount(atMat, cur)})")
+                }
+            },
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = fd },
+            onDelete = { viewing = null; deletingFd = fd },
+            extraActionLabel = if (!closed) "Close FD" else null,
+            onExtraAction = if (!closed) ({ viewing = null; action = Close(row) }) else null,
+        )
+    }
+
+    deletingFd?.let { fd ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${fd.name}?",
+            message = "Its record and transfers are removed, so money moved in goes back to the accounts it came from.",
+            onDismiss = { deletingFd = null },
+            onConfirm = { vm.delete(fd.id); deletingFd = null },
+        )
     }
 
     editing?.let { fd ->
@@ -228,57 +257,57 @@ private fun FdDialog(
     val datesOk = maturity == null || maturity!! > start
     val valid = name.isNotBlank() && (rateText.isBlank() || rate != null) && datesOk && (!isNew || amount != null)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New fixed deposit" else "Edit ${fd.name}") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. SBI FD") }, singleLine = true)
-                if (isNew) {
-                    OutlinedTextField(
-                        amountText, { amountText = it },
-                        label = { Text("Amount deposited") },
-                        isError = amountText.isNotBlank() && amount == null,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    DropdownField(
-                        label = "Paid from",
-                        options = listOf<Account?>(null) + accounts,
-                        selected = from,
-                        optionLabel = { it?.name ?: "Already open (not from a Fynzo account)" },
-                        onSelect = { from = it },
-                    )
-                }
-                OutlinedTextField(
-                    rateText, { rateText = it },
-                    label = { Text("Interest rate, % a year") },
-                    isError = rateText.isNotBlank() && rate == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                DateField("Start", start, { if (it != null) start = it })
-                DateField("Maturity", maturity, { maturity = it }, allowClear = true)
-                if (!datesOk) Text("Maturity must be after the start date.", color = MaterialTheme.colorScheme.error)
-                if (!isNew) TextButton(onClick = { confirmDelete = true }) { Text("Delete FD", color = MaterialTheme.colorScheme.error) }
-            }
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (isNew) "New fixed deposit" else "Edit ${fd.name}",
+        confirmLabel = "Save",
+        confirmEnabled = valid,
+        onDismiss = onDismiss,
+        onConfirm = {
+            val updated = fd.copy(name = name.trim(), interestRate = rate, startDate = start, maturityDate = maturity)
+            if (isNew) onCreate(updated, amount!!, from) else onSave(updated)
         },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = {
-                val updated = fd.copy(name = name.trim(), interestRate = rate, startDate = start, maturityDate = maturity)
-                if (isNew) onCreate(updated, amount!!, from) else onSave(updated)
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        onDelete = if (!isNew) ({ confirmDelete = true }) else null,
+    ) {
+        OutlinedTextField(name, { name = it }, label = { Text("Name, e.g. SBI FD") }, singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        if (isNew) {
+            OutlinedTextField(
+                amountText, { amountText = it },
+                label = { Text("Amount deposited") },
+                isError = amountText.isNotBlank() && amount == null,
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DropdownField(
+                label = "Paid from",
+                options = listOf<Account?>(null) + accounts,
+                selected = from,
+                optionLabel = { it?.name ?: "Already open (not from a Fynzo account)" },
+                onSelect = { from = it },
+            )
+        }
+        OutlinedTextField(
+            rateText, { rateText = it },
+            label = { Text("Interest rate, % a year") },
+            isError = rateText.isNotBlank() && rate == null,
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DateField("Start", start, { if (it != null) start = it })
+        DateField("Maturity", maturity, { maturity = it }, allowClear = true)
+        if (!datesOk) Text("Maturity must be after the start date.", color = MaterialTheme.colorScheme.error)
+    }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${fd.name}?") },
-            text = { Text("Its record and transfers are removed, so money moved in goes back to the accounts it came from. To record the FD ending, use Close FD instead.") },
-            confirmButton = { TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${fd.name}?",
+            message = "Its record and transfers are removed, so money moved in goes back to the accounts it came from. To record the FD ending, use Close FD instead.",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
         )
     }
 }
@@ -296,43 +325,41 @@ private fun CloseDialog(
     var receivedText by remember { mutableStateOf(amountInputText(estimate, cur)) }
     var to by remember { mutableStateOf(accounts.firstOrNull()) }
     val received = parseAmount(receivedText, cur)?.takeIf { it > 0 }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Close ${fd.account.name}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    receivedText, { receivedText = it },
-                    label = { Text("Amount the bank paid") },
-                    isError = received == null,
-                    supportingText = { Text("Estimate ${formatAmount(estimate, cur)}. Use the exact figure from your bank.") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                DropdownField("Paid into", accounts, to, { it?.name ?: "Choose account" }, { to = it })
-                received?.let {
-                    val diff = it - fd.balance
-                    Text(
-                        when {
-                            diff > 0 -> "${formatAmount(diff, cur)} is recorded as interest income."
-                            diff < 0 -> "${formatAmount(-diff, cur)} less than deposited is recorded as an early-closure penalty."
-                            else -> "No interest is recorded."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (backsCards.isNotEmpty()) {
-                    Text(
-                        "This FD backs the limit of ${backsCards.joinToString()}. Closing it usually closes or lowers that card's limit; check with your bank first.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = received != null && to != null, onClick = { onClose(received!!, to!!) }) { Text("Close FD") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = "Close ${fd.account.name}",
+        confirmLabel = "Close FD",
+        confirmEnabled = received != null && to != null,
+        onDismiss = onDismiss,
+        onConfirm = { onClose(received!!, to!!) },
+    ) {
+        OutlinedTextField(
+            receivedText, { receivedText = it },
+            label = { Text("Amount the bank paid") },
+            isError = received == null,
+            supportingText = { Text("Estimate ${formatAmount(estimate, cur)}. Use the exact figure from your bank.") },
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DropdownField("Paid into", accounts, to, { it?.name ?: "Choose account" }, { to = it })
+        received?.let {
+            val diff = it - fd.balance
+            Text(
+                when {
+                    diff > 0 -> "${formatAmount(diff, cur)} is recorded as interest income."
+                    diff < 0 -> "${formatAmount(-diff, cur)} less than deposited is recorded as an early-closure penalty."
+                    else -> "No interest is recorded."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (backsCards.isNotEmpty()) {
+            Text(
+                "This FD backs the limit of ${backsCards.joinToString()}. Closing it usually closes or lowers that card's limit; check with your bank first.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 }

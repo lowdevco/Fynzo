@@ -23,6 +23,22 @@ class SubscriptionDaoTest {
 
     @After fun close() = db.close()
 
+    @Test fun finalPaymentAndAnchorSurviveRestore() = runBlocking {
+        val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 100)
+        db.accounts().upsert(bank)
+        val start = java.time.LocalDate.of(2027, 1, 31)
+        val loan = Subscription(name = "Loan", accountId = bank.id, amount = 33,
+            remaining = 3, totalPayments = 3, finalExtra = 1, nextDueDate = start.toEpochDay(), cycle = Cycle.MONTHLY)
+        db.subscriptions().upsert(loan)
+        db.subscriptions().pay(loan, loan.nextDueDate)
+        restoreBackup(db, exportBackup(db))
+        val feb = db.subscriptions().observeAll().first().single()
+        val march = db.subscriptions().pay(feb, feb.nextDueDate)
+        assertEquals(start.plusMonths(2).toEpochDay(), march.nextDueDate)
+        db.subscriptions().pay(march, march.nextDueDate)
+        assertEquals(0L, db.accounts().observeWithBalance().first().single().balance)
+    }
+
     @Test fun payAddsExpenseAndMovesDueDate() = runBlocking {
         val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 1000)
         db.accounts().upsert(bank)

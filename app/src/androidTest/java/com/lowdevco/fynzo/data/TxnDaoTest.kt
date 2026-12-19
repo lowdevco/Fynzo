@@ -43,6 +43,7 @@ class TxnDaoTest {
         ).forEach { db.txns().upsert(it) }
         db.txns().softDelete(deleted.id)
 
+        assertEquals(listOf("next month", "gift", "atm"), db.txns().observeRecent().first().map { it.txn.note })
         assertEquals(listOf("gift", "atm", "lunch"), notes(1, 31)) // newest first, deleted and out-of-range hidden
         assertEquals(listOf("gift", "atm"), notes(1, 31, account = cash.id)) // transfer into Cash counts
         assertEquals(listOf("lunch"), notes(1, 31, category = food.id))

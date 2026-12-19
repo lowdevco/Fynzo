@@ -124,6 +124,8 @@ data class Subscription(
     val remaining: Int? = null,
     /** EMIs: the loan's tenure in payments, so payments made = tenure - remaining. Null for EMIs added before v4. */
     val totalPayments: Int? = null,
+    val anchorDay: Int? = null,
+    @ColumnInfo(defaultValue = "0") val finalExtra: Long = 0,
     /** Add the transaction automatically on the due date instead of waiting for "Paid". */
     @ColumnInfo(defaultValue = "0") val autoAdd: Boolean = false,
     val updatedAt: Long = now(),

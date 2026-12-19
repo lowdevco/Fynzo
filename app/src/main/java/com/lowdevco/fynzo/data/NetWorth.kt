@@ -32,6 +32,9 @@ fun netWorth(
         owedToYou = open(DebtDirection.LENT),
         youOwe = open(DebtDirection.BORROWED),
         // EMIs still to pay count as loans.
-        loans = recurring.filter { it.type == TxnType.EXPENSE }.sumOf { it.amount * (it.remaining ?: 0).coerceAtLeast(0) },
+        loans = recurring.filter { it.type == TxnType.EXPENSE }.sumOf {
+            val left = (it.remaining ?: 0).coerceAtLeast(0)
+            it.amount * left + if (left > 0) it.finalExtra else 0L
+        },
     )
 }

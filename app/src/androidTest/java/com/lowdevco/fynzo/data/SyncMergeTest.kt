@@ -62,6 +62,15 @@ class SyncMergeTest {
         assertEquals(0, mergeSnapshot(phoneB, exportBackup(phoneA)))
     }
 
+    @Test fun budgetsWithDifferentIdsConverge() = runBlocking {
+        val budget = Budget(id = "a", categoryId = "food", month = "2026-12", amount = 100, updatedAt = 5)
+        phoneA.budgets().upsert(budget)
+        phoneB.budgets().upsert(budget.copy(id = "b", amount = 200))
+        assertEquals(0, mergeSnapshot(phoneB, exportBackup(phoneA)))
+        assertEquals(1, mergeSnapshot(phoneA, exportBackup(phoneB)))
+        assertEquals(0, mergeSnapshot(phoneB, exportBackup(phoneA)))
+    }
+
     @Test fun refusesDataFromANewerAppVersion() {
         assertThrows(BackupException::class.java) {
             mergeSnapshot(phoneA, """{"format":"fynzo-backup","schemaVersion":99,"tables":{}}""")

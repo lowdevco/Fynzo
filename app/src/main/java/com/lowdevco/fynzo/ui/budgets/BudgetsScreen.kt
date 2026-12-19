@@ -1,32 +1,42 @@
 package com.lowdevco.fynzo.ui.budgets
 
+import com.lowdevco.fynzo.withDockSpace
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.roundToInt
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.EmptyPanel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,7 +92,7 @@ class BudgetsViewModel(private val db: FynzoDatabase, private val settings: Sett
 
     val rows = month
         .flatMapLatest { m -> db.budgets().observe(m.key(), m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val categories = db.categories().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val rollover = settings.rollover.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -117,70 +127,122 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
     val month by vm.month.collectAsStateWithLifecycle()
     val rollover by vm.rollover.collectAsStateWithLifecycle()
     val carry by vm.carry.collectAsStateWithLifecycle()
+    var viewing by remember { mutableStateOf<BudgetRow?>(null) }
     var editing by remember { mutableStateOf<Budget?>(null) }
+    var deletingBudget by remember { mutableStateOf<BudgetRow?>(null) }
     // Expense categories that don't have a budget this month yet.
-    val free = categories.filter { c -> c.type == CategoryType.EXPENSE && rows.none { it.budget.categoryId == c.id } }
+    val free = categories.filter { c -> c.type == CategoryType.EXPENSE && rows.orEmpty().none { it.budget.categoryId == c.id } }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Budgets") }) },
-        floatingActionButton = {
-            if (free.isNotEmpty()) {
-                FloatingActionButton(onClick = {
-                    editing = Budget(categoryId = free.first().id, amount = 0, month = month.key())
-                }) { Icon(Icons.Filled.Add, contentDescription = "Add budget") }
-            }
-        },
+        topBar = { PageHeader("Budgets", action = "New budget",
+            onAction = if (free.isEmpty()) null else ({
+                editing = Budget(categoryId = free.first().id, amount = 0, month = month.key())
+            })) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { MonthSwitcher(month) { vm.month.value = it } }
+            val loadedRows = rows
+            if (!loadedRows.isNullOrEmpty()) {
+                item {
+                    val totalSpent = loadedRows.sumOf { it.spent }
+                    val totalLimit = loadedRows.sumOf { it.budget.amount + (carry[it.budget.categoryId] ?: 0) }
+                    BudgetHeroCard(totalSpent, totalLimit)
+                }
+            }
             item {
-                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Carry over unused budget", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "What you didn't spend last month is added to this month's limit.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = rollover, onCheckedChange = vm::setRollover)
-                }
-            }
-            if (rows.isEmpty()) {
-                item {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("No budgets for ${month.format(MonthFormat)}. Tap + to set a monthly limit for a category.")
-                        OutlinedButton(onClick = vm::copyFromLastMonth) { Text("Copy last month's budgets") }
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    com.lowdevco.fynzo.ui.InsetGroup {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Carry over unused budget", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Unused amount from last month adds to this month's limit.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Switch(checked = rollover, onCheckedChange = vm::setRollover)
+                        }
                     }
                 }
-            } else if (rows.size > 1) {
-                item {
-                    BudgetCard(
-                        name = "All budgets",
-                        color = null,
-                        spent = rows.sumOf { it.spent },
-                        limit = rows.sumOf { it.budget.amount + (carry[it.budget.categoryId] ?: 0) },
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
             }
-            items(rows, key = { it.budget.id }) { row ->
-                BudgetCard(
-                    name = row.categoryName,
-                    color = row.categoryColor,
-                    spent = row.spent,
-                    limit = row.budget.amount + (carry[row.budget.categoryId] ?: 0),
-                    carried = carry[row.budget.categoryId] ?: 0,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clickable { editing = row.budget },
-                )
+            when {
+                loadedRows == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
+                loadedRows.isEmpty() -> {
+                    item {
+                        EmptyPanel("No budgets for ${month.format(MonthFormat)}",
+                            "Choose New budget to set a monthly limit for a category.", com.lowdevco.fynzo.R.drawable.ic_budgets)
+                        FilledTonalButton(
+                            onClick = vm::copyFromLastMonth,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text("Copy last month's budgets")
+                        }
+                    }
+                }
+                else -> {
+                    item {
+                        Box(Modifier.padding(horizontal = 16.dp)) {
+                            com.lowdevco.fynzo.ui.InsetGroup("Category limits") {
+                                loadedRows.forEachIndexed { idx, row ->
+                                    if (idx > 0) com.lowdevco.fynzo.ui.InsetDivider()
+                                    BudgetRowItem(
+                                        name = row.categoryName,
+                                        color = row.categoryColor,
+                                        spent = row.spent,
+                                        limit = row.budget.amount + (carry[row.budget.categoryId] ?: 0),
+                                        carried = carry[row.budget.categoryId] ?: 0,
+                                        modifier = Modifier.clickable { viewing = row },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    viewing?.let { row ->
+        val limit = row.budget.amount + (carry[row.budget.categoryId] ?: 0)
+        val carried = carry[row.budget.categoryId] ?: 0
+        val over = row.spent > limit
+        val cur = appCurrency
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = "${row.categoryName} budget",
+            heroValue = "${formatAmount(row.spent, cur)} / ${formatAmount(limit, cur)}",
+            heroSubtitle = if (over) "${formatAmount(row.spent - limit, cur)} over budget" else "${formatAmount(limit - row.spent, cur)} remaining",
+            heroColor = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            badge = if (over) "Over budget" else "On track",
+            badgeColor = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            details = listOf(
+                "Category" to row.categoryName,
+                "Month" to month.format(MonthFormat),
+                "Base limit" to formatAmount(row.budget.amount, cur),
+                "Carried over" to (if (carried > 0) formatAmount(carried, cur) else ""),
+                "Spent" to formatAmount(row.spent, cur),
+            ),
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = row.budget },
+            onDelete = { viewing = null; deletingBudget = row },
+        )
+    }
+
+    deletingBudget?.let { row ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete budget?",
+            message = "Remove the monthly limit for ${row.categoryName}?",
+            onDismiss = { deletingBudget = null },
+            onConfirm = { vm.delete(row.budget.id); deletingBudget = null },
+        )
     }
 
     editing?.let { budget ->
         BudgetDialog(
             budget = budget,
-            existing = rows.find { it.budget.id == budget.id },
+            existing = rows.orEmpty().find { it.budget.id == budget.id },
             choices = free,
             onDismiss = { editing = null },
             onSave = { vm.save(it); editing = null },
@@ -190,31 +252,86 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
 }
 
 @Composable
-private fun BudgetCard(name: String, color: Int?, spent: Long, limit: Long, modifier: Modifier = Modifier, carried: Long = 0) {
+private fun BudgetHeroCard(spent: Long, limit: Long) {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val gradient = if (dark) listOf(Color(0xFF165632), Color(0xFF01371F))
+    else listOf(Color(0xFFE6F8EF), Color(0xFFD2F9E0))
+    val ratio = if (limit <= 0) 1f else (spent.toFloat() / limit).coerceIn(0f, 1f)
+    val pct = (ratio * 100).roundToInt()
     val over = spent > limit
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (color != null) {
-                    ColorDot(color, Modifier.size(12.dp))
-                    Spacer(Modifier.width(8.dp))
+    val ringColor = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Brush.linearGradient(gradient))
+            .padding(18.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Box(Modifier.size(86.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val stroke = 9.dp.toPx()
+                    drawArc(trackColor, 0f, 360f, false, style = Stroke(stroke))
+                    drawArc(ringColor, -90f, ratio * 360f, false, style = Stroke(stroke, cap = StrokeCap.Round))
                 }
-                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text("${formatAmount(spent, appCurrency)} of ${formatAmount(limit, appCurrency)}", style = MaterialTheme.typography.bodyMedium)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("$pct%", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
+                    Text("used", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                }
             }
-            LinearProgressIndicator(
-                progress = { if (limit <= 0) 1f else (spent.toFloat() / limit).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
-                color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-            // Over budget is said in words too, not only by the red bar.
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Monthly allowance", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f))
+                Text(
+                    "${formatAmount(spent, appCurrency)} / ${formatAmount(limit, appCurrency)}",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                ) {
+                    Text(
+                        if (over) "${formatAmount(spent - limit, appCurrency)} over" else "${formatAmount(limit - spent, appCurrency)} remaining",
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetRowItem(name: String, color: Int?, spent: Long, limit: Long, modifier: Modifier = Modifier, carried: Long = 0) {
+    val over = spent > limit
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (color != null) {
+                ColorDot(color, Modifier.size(11.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(
-                (if (over) "${formatAmount(spent - limit, appCurrency)} over budget" else "${formatAmount(limit - spent, appCurrency)} left") +
-                    (if (carried > 0) " · includes ${formatAmount(carried, appCurrency)} carried over" else ""),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                "${formatAmount(spent, appCurrency)} / ${formatAmount(limit, appCurrency)}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             )
         }
+        LinearProgressIndicator(
+            progress = { if (limit <= 0) 1f else (spent.toFloat() / limit).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+            color = if (over) colors.error else colors.primary,
+            trackColor = colors.onSurface.copy(alpha = 0.08f),
+        )
+        Text(
+            (if (over) "${formatAmount(spent - limit, appCurrency)} over budget" else "${formatAmount(limit - spent, appCurrency)} left") +
+                (if (carried > 0) " · +${formatAmount(carried, appCurrency)} carried" else ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (over) colors.error else colors.onSurfaceVariant,
+        )
     }
 }
 
@@ -231,40 +348,43 @@ private fun BudgetDialog(
     val cur = appCurrency
     var amountText by remember { mutableStateOf(if (existing == null) "" else amountInputText(budget.amount, cur)) }
     val amount = parseAmount(amountText, appCurrency)?.takeIf { it > 0 }
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "New budget" else "${existing.categoryName} budget") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // The category is fixed once set; delete and re-add to budget a different one.
-                if (existing == null) {
-                    DropdownField(
-                        label = "Category",
-                        options = choices,
-                        selected = choices.find { it.id == categoryId },
-                        optionLabel = { it?.name ?: "Choose category" },
-                        onSelect = { if (it != null) categoryId = it.id },
-                    )
-                }
-                OutlinedTextField(
-                    amountText, { amountText = it },
-                    label = { Text("Monthly limit") },
-                    isError = amountText.isNotBlank() && amount == null,
-                    supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                if (existing != null) {
-                    TextButton(onClick = onDelete) { Text("Delete budget", color = MaterialTheme.colorScheme.error) }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = amount != null, onClick = { onSave(budget.copy(categoryId = categoryId, amount = amount!!)) }) {
-                Text("Save")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (existing == null) "New budget" else "${existing.categoryName} budget",
+        confirmLabel = "Save",
+        confirmEnabled = amount != null,
+        onDismiss = onDismiss,
+        onConfirm = { onSave(budget.copy(categoryId = categoryId, amount = amount!!)) },
+        onDelete = if (existing != null) ({ confirmDelete = true }) else null,
+    ) {
+        if (existing == null) {
+            DropdownField(
+                label = "Category",
+                options = choices,
+                selected = choices.find { it.id == categoryId },
+                optionLabel = { it?.name ?: "Choose category" },
+                onSelect = { if (it != null) categoryId = it.id },
+            )
+        }
+        OutlinedTextField(
+            amountText, { amountText = it },
+            label = { Text("Monthly limit") },
+            isError = amountText.isNotBlank() && amount == null,
+            supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    if (confirmDelete) {
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete budget?",
+            message = "Remove the monthly limit for ${existing?.categoryName ?: "this category"}?",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
+        )
+    }
 }

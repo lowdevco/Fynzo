@@ -11,22 +11,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.lowdevco.fynzo.ui.Segments
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.graphics.Color
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.PageColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -118,22 +117,28 @@ fun StatsScreen(onBack: () -> Unit, month: String? = null, vm: StatsViewModel = 
     val cur = appCurrency
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Stats") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
-            )
-        },
+        topBar = { PageHeader("Stats", onBack) },
     ) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(period.month != null, { vm.period.value = Period(period.year, if (period.year == today.year) today.monthValue else 12) }, label = { Text("Month") })
-                FilterChip(period.month == null, { vm.period.value = Period(period.year, null) }, label = { Text("Year") })
+        PageColumn(padding) {
+            Segments(listOf("Month", "Year"), if (period.month == null) 1 else 0) {
+                vm.period.value = Period(period.year, if (it == 1) null else if (period.year == today.year) today.monthValue else 12)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { vm.period.value = period.shift(-1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous") }
-                Text(period.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(period.label, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = { vm.period.value = period.shift(1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next") }
+            }
+
+            // 3 Apple KPI Tiles
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KpiTile("Savings", s.savingsRate?.let { "$it%" } ?: "—", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                KpiTile("Daily avg", formatAmount(s.perDay, cur), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                KpiTile(
+                    if (s.net >= 0) "Net saved" else "Overspent",
+                    formatAmount(kotlin.math.abs(s.net), cur),
+                    if (s.net >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    Modifier.weight(1f),
+                )
             }
 
             Section("Income vs expenses") {
@@ -200,9 +205,34 @@ fun StatsScreen(onBack: () -> Unit, month: String? = null, vm: StatsViewModel = 
 }
 
 @Composable
+private fun KpiTile(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    androidx.compose.material3.Surface(
+        modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                color = color,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    androidx.compose.material3.Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             content()
         }
@@ -213,7 +243,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 private fun Line(label: String, value: String) {
     Row(Modifier.fillMaxWidth()) {
         Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value)
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
     }
 }
 

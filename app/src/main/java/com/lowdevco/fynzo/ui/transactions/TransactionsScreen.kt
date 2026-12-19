@@ -1,35 +1,59 @@
 package com.lowdevco.fynzo.ui.transactions
 
+import com.lowdevco.fynzo.withDockSpace
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import com.lowdevco.fynzo.R
+import com.lowdevco.fynzo.ui.InsetDivider
+import com.lowdevco.fynzo.ui.InsetGroup
+import com.lowdevco.fynzo.ui.Segments
+import com.lowdevco.fynzo.ui.fynzoCardBorder
+import com.lowdevco.fynzo.ui.fynzoHairline
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.EmptyPanel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.mutableStateOf
@@ -85,7 +109,7 @@ class TransactionsViewModel(private val db: FynzoDatabase) : ViewModel() {
 
     val rows = combine(month, accountFilter, categoryFilter, ::Triple)
         .flatMapLatest { (m, a, c) -> db.txns().observe(m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay(), a, c) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val accounts = db.accounts().observeWithBalance().map { list -> list.map { it.account } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val categories = db.categories().observeAll()
@@ -113,7 +137,7 @@ private fun Category.displayName() = if (type == CategoryType.INCOME) "$name (in
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TransactionsScreen(addRequest: Int = 0, vm: TransactionsViewModel = viewModel(factory = TransactionsViewModel.Factory)) {
+fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccounts: () -> Unit = {}, vm: TransactionsViewModel = viewModel(factory = TransactionsViewModel.Factory)) {
     val rows by vm.rows.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
@@ -122,7 +146,11 @@ fun TransactionsScreen(addRequest: Int = 0, vm: TransactionsViewModel = viewMode
     val categoryFilter by vm.categoryFilter.collectAsStateWithLifecycle()
     val lastExpense by vm.lastExpense.collectAsStateWithLifecycle()
     val lastIncome by vm.lastIncome.collectAsStateWithLifecycle()
+    var viewing by remember { mutableStateOf<TxnRow?>(null) }
     var editing by remember { mutableStateOf<Txn?>(null) }
+    var deletingTxn by remember { mutableStateOf<Txn?>(null) }
+    var search by remember { mutableStateOf("") }
+    var typeFilter by remember { mutableStateOf(0) } // 0 = All, 1 = Expense, 2 = Income, 3 = Transfer
     fun startNew() {
         // Account and category stay empty unless filtered; the form fills them from the last
         // transaction once that has loaded (it may not have yet when opened from the widget).
@@ -134,76 +162,199 @@ fun TransactionsScreen(addRequest: Int = 0, vm: TransactionsViewModel = viewMode
         )
     }
     // Each quick-add request (Home button, app shortcut, widget) opens the add form once.
-    var handledRequest by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(addRequest) {
-        if (addRequest > handledRequest) {
-            handledRequest = addRequest
+        if (addRequest > 0) {
             startNew()
+            onHandled()
+        }
+    }
+
+    val filtered = remember(rows, search, typeFilter) {
+        val list = rows ?: return@remember null
+        val q = search.trim().lowercase()
+        list.filter { r ->
+            val typeOk = when (typeFilter) {
+                1 -> r.txn.type == TxnType.EXPENSE
+                2 -> r.txn.type == TxnType.INCOME
+                3 -> r.txn.type == TxnType.TRANSFER
+                else -> true
+            }
+            val queryOk = q.isEmpty() ||
+                r.txn.note.lowercase().contains(q) ||
+                (r.categoryName?.lowercase()?.contains(q) == true) ||
+                r.accountName.lowercase().contains(q)
+            typeOk && queryOk
         }
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Transactions") }) },
-        floatingActionButton = {
-            FloatingActionButton(onClick = ::startNew) { Icon(Icons.Filled.Add, contentDescription = "Add transaction") }
-        },
+        topBar = { PageHeader("Transactions") },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 MonthSwitcher(month) { vm.month.value = it }
             }
             item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DropdownField(
-                        label = "Account",
-                        options = listOf<Account?>(null) + accounts,
-                        selected = accounts.find { it.id == accountFilter },
-                        optionLabel = { it?.name ?: "All accounts" },
-                        onSelect = { vm.accountFilter.value = it?.id },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DropdownField(
-                        label = "Category",
-                        options = listOf<Category?>(null) + categories,
-                        selected = categories.find { it.id == categoryFilter },
-                        optionLabel = { it?.displayName() ?: "All categories" },
-                        onSelect = { vm.categoryFilter.value = it?.id },
-                        modifier = Modifier.weight(1f),
-                    )
+                val colors = MaterialTheme.colorScheme
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Apple-style search pill
+                    Surface(
+                        Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceContainer,
+                        border = fynzoCardBorder(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                            Box(Modifier.weight(1f)) {
+                                if (search.isEmpty()) {
+                                    Text("Search notes, categories, accounts...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                                }
+                                BasicTextField(
+                                    value = search,
+                                    onValueChange = { search = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (search.isNotEmpty()) {
+                                IconButton(onClick = { search = "" }, modifier = Modifier.size(20.dp)) {
+                                    Icon(Icons.Filled.Close, "Clear search", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    // Sliding segmented filter
+                    Segments(listOf("All", "Expense", "Income", "Transfer"), typeFilter) { typeFilter = it }
+                    // Compact filter pills
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterPill(
+                            label = accounts.find { it.id == accountFilter }?.name ?: "All accounts",
+                            active = accountFilter != null,
+                            options = listOf<Account?>(null) + accounts,
+                            optionLabel = { it?.name ?: "All accounts" },
+                            onSelect = { vm.accountFilter.value = it?.id },
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterPill(
+                            label = categories.find { it.id == categoryFilter }?.displayName() ?: "All categories",
+                            active = categoryFilter != null,
+                            options = listOf<Category?>(null) + categories,
+                            optionLabel = { it?.displayName() ?: "All categories" },
+                            onSelect = { vm.categoryFilter.value = it?.id },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
             item {
-                val income = rows.filter { it.txn.type == TxnType.INCOME }.sumOf { it.txn.amount }
-                val expense = rows.filter { it.txn.type == TxnType.EXPENSE }.sumOf { it.txn.amount }
-                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Income ${formatAmount(income, appCurrency)}", color = IncomeGreen)
-                    Text("Expense ${formatAmount(expense, appCurrency)}", color = MaterialTheme.colorScheme.error)
+                val list = filtered.orEmpty()
+                val income = list.filter { it.txn.type == TxnType.INCOME }.sumOf { it.txn.amount }
+                val expense = list.filter { it.txn.type == TxnType.EXPENSE }.sumOf { it.txn.amount }
+                val net = income - expense
+                val colors = MaterialTheme.colorScheme
+                Surface(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.surfaceContainer,
+                    border = fynzoCardBorder(),
+                ) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CashflowCell("In", "+${formatAmount(income, appCurrency)}", IncomeGreen, Modifier.weight(1f))
+                        VerticalDivider(thickness = 0.5.dp, color = fynzoHairline())
+                        CashflowCell("Out", "-${formatAmount(expense, appCurrency)}", colors.error, Modifier.weight(1f))
+                        VerticalDivider(thickness = 0.5.dp, color = fynzoHairline())
+                        CashflowCell("Net", (if (net >= 0) "+" else "−") + formatAmount(kotlin.math.abs(net), appCurrency), colors.onSurface, Modifier.weight(1f))
+                    }
                 }
             }
-            if (rows.isEmpty()) {
-                item { Text("No transactions this month. Tap + to add one.", Modifier.padding(16.dp)) }
-            }
-            rows.groupBy { it.txn.date }.forEach { (day, dayRows) ->
-                item(key = "day-$day") {
-                    Text(
-                        LocalDate.ofEpochDay(day).format(DayFormat),
-                        Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+            when {
+                filtered == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
+                filtered.isEmpty() -> item { EmptyPanel("No matching transactions", "Try another month or filter, or tap + to record a transaction.", R.drawable.ic_activity) }
+                else -> {
+                    val todayEpoch = LocalDate.now().toEpochDay()
+                    filtered.groupBy { it.txn.date }.forEach { (day, dayRows) ->
+                        item(key = "day-$day") {
+                            val label = when (day) {
+                                todayEpoch -> "Today · ${LocalDate.ofEpochDay(day).format(DayFormat)}"
+                                todayEpoch - 1 -> "Yesterday · ${LocalDate.ofEpochDay(day).format(DayFormat)}"
+                                else -> LocalDate.ofEpochDay(day).format(DayFormat)
+                            }
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                InsetGroup(label) {
+                                    dayRows.forEachIndexed { idx, row ->
+                                        if (idx > 0) InsetDivider()
+                                        TxnItem(row) { viewing = row }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                items(dayRows, key = { it.txn.id }) { row -> TxnItem(row) { editing = row.txn } }
             }
         }
+    }
+
+    viewing?.let { row ->
+        val t = row.txn
+        val income = t.type == TxnType.INCOME
+        val transfer = t.type == TxnType.TRANSFER
+        val amt = formatAmount(t.amount, row.currency)
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = "Transaction",
+            heroValue = when (t.type) {
+                TxnType.INCOME -> "+$amt"
+                TxnType.EXPENSE -> "-$amt"
+                TxnType.TRANSFER -> amt
+            },
+            heroSubtitle = LocalDate.ofEpochDay(t.date).format(DayFormat),
+            heroColor = if (income) IncomeGreen else MaterialTheme.colorScheme.onSurface,
+            badge = when (t.type) {
+                TxnType.INCOME -> "Income"
+                TxnType.EXPENSE -> "Expense"
+                TxnType.TRANSFER -> "Transfer"
+            },
+            badgeColor = if (income) IncomeGreen else if (transfer) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            details = listOf(
+                "Category" to if (transfer) "Transfer" else row.categoryName ?: "Uncategorised",
+                (if (transfer) "From" else "Account") to row.accountName,
+                "To" to (row.toAccountName ?: ""),
+                "Note" to t.note,
+            ),
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = t },
+            onDelete = { viewing = null; deletingTxn = t },
+            extraActionLabel = "Repeat today",
+            onExtraAction = {
+                vm.save(t.copy(id = newId(), date = LocalDate.now().toEpochDay(), createdAt = now()))
+                viewing = null
+            },
+        )
+    }
+
+    deletingTxn?.let { txn ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete this transaction?",
+            message = "The account balance will be updated.",
+            onDismiss = { deletingTxn = null },
+            onConfirm = { vm.delete(txn.id); deletingTxn = null },
+        )
     }
 
     editing?.let { txn ->
         TxnDialog(
             txn = txn,
-            isNew = rows.none { it.txn.id == txn.id },
+            isNew = rows.orEmpty().none { it.txn.id == txn.id },
             accounts = accounts,
             categories = categories,
             last = mapOf(TxnType.EXPENSE to lastExpense, TxnType.INCOME to lastIncome),
+            onAccounts = { editing = null; onAccounts() },
             onDismiss = { editing = null },
             onSave = { vm.save(it); editing = null },
             onDelete = { vm.delete(txn.id); editing = null },
@@ -211,30 +362,113 @@ fun TransactionsScreen(addRequest: Int = 0, vm: TransactionsViewModel = viewMode
     }
 }
 
-private val IncomeGreen = Color(0xFF238636)
+private val IncomeGreen: Color @Composable get() = MaterialTheme.colorScheme.primary
+
+@Composable
+private fun CashflowCell(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun <T> FilterPill(
+    label: String,
+    active: Boolean,
+    options: List<T>,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Box(modifier) {
+        Surface(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).clickable { expanded = true },
+            shape = RoundedCornerShape(13.dp),
+            color = if (active) colors.primaryContainer else colors.surfaceContainer,
+            border = fynzoCardBorder(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    label,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (active) colors.primary else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { opt ->
+                DropdownMenuItem(text = { Text(optionLabel(opt)) }, onClick = { onSelect(opt); expanded = false })
+            }
+        }
+    }
+}
 
 @Composable
 private fun TxnItem(row: TxnRow, onClick: () -> Unit) {
     val t = row.txn
+    val colors = MaterialTheme.colorScheme
+    val income = t.type == TxnType.INCOME
+    val transfer = t.type == TxnType.TRANSFER
+    val icon = if (transfer) R.drawable.ic_activity else if (income) R.drawable.ic_wallet else R.drawable.ic_bag
     val note = t.note.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-    ListItem(
-        leadingContent = { ColorDot(row.categoryColor ?: 0xFF6E7681.toInt()) },
-        headlineContent = {
-            Text(if (t.type == TxnType.TRANSFER) "Transfer" else row.categoryName ?: "Uncategorised")
-        },
-        supportingContent = {
-            Text(if (t.type == TxnType.TRANSFER) "${row.accountName} → ${row.toAccountName}$note" else "${row.accountName}$note")
-        },
-        trailingContent = {
-            val amount = formatAmount(t.amount, row.currency)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            null,
+            Modifier.size(40.dp).background(colors.primaryContainer, RoundedCornerShape(12.dp)).padding(9.dp),
+            tint = colors.primary,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (transfer) "Transfer" else row.categoryName ?: "Uncategorised",
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (transfer) "${row.accountName} → ${row.toAccountName}$note" else "${row.accountName}$note",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val amount = formatAmount(t.amount, row.currency)
+        Text(
             when (t.type) {
-                TxnType.INCOME -> Text("+$amount", color = IncomeGreen)
-                TxnType.EXPENSE -> Text("-$amount", color = MaterialTheme.colorScheme.error)
-                TxnType.TRANSFER -> Text(amount)
-            }
-        },
-        modifier = Modifier.clickable(onClick = onClick),
-    )
+                TxnType.INCOME -> "+$amount"
+                TxnType.EXPENSE -> "-$amount"
+                TxnType.TRANSFER -> amount
+            },
+            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            color = when (t.type) {
+                TxnType.INCOME -> IncomeGreen
+                TxnType.EXPENSE -> colors.onSurface
+                TxnType.TRANSFER -> colors.onSurfaceVariant
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -245,6 +479,7 @@ private fun TxnDialog(
     accounts: List<Account>,
     categories: List<Category>,
     last: Map<TxnType, Txn?>,
+    onAccounts: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Txn) -> Unit,
     onDelete: () -> Unit,
@@ -268,7 +503,7 @@ private fun TxnDialog(
     val everyday = accounts.filter { it.type.isEveryday }
     val fromOptions = if (type == TxnType.TRANSFER) accounts else everyday
     val account = fromOptions.find { it.id == accountId }
-        ?: everyday.find { it.id == last[TxnType.EXPENSE]?.accountId }?.takeIf { isNew }
+        ?: everyday.find { it.id == (last[type] ?: last[TxnType.EXPENSE])?.accountId }?.takeIf { isNew }
         ?: everyday.firstOrNull()?.takeIf { isNew }
     val amount = parseAmount(amountText, account?.currency ?: cur)?.takeIf { it > 0 }
     val wanted = if (type == TxnType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
@@ -293,80 +528,78 @@ private fun TxnDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New transaction" else "Edit transaction") },
-        text = {
-            if (everyday.isEmpty()) Text("Add an account first in the Accounts tab.") else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(type == TxnType.EXPENSE, { type = TxnType.EXPENSE }, label = { Text("Expense") })
-                    FilterChip(type == TxnType.INCOME, { type = TxnType.INCOME }, label = { Text("Income") })
-                    FilterChip(type == TxnType.TRANSFER, { type = TxnType.TRANSFER }, label = { Text("Transfer") })
-                }
-                OutlinedTextField(
-                    amountText, { amountText = it },
-                    label = { Text("Amount") },
-                    isError = amountText.isNotBlank() && amount == null,
-                    supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.focusRequester(amountFocus),
-                )
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (isNew) "New transaction" else "Edit transaction",
+        confirmLabel = if (everyday.isEmpty()) "Open accounts" else "Save",
+        confirmEnabled = if (everyday.isEmpty()) true else valid,
+        onDismiss = onDismiss,
+        onConfirm = { if (everyday.isEmpty()) onAccounts() else onSave(build()) },
+        onDelete = if (!isNew && everyday.isNotEmpty()) ({ confirmDelete = true }) else null,
+    ) {
+        if (everyday.isEmpty()) {
+            Text(
+                "Create a cash, bank or credit account before adding a transaction.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Segments(listOf("Expense", "Income", "Transfer"), type.ordinal) { type = TxnType.entries[it] }
+            OutlinedTextField(
+                amountText, { amountText = it },
+                label = { Text("Amount") },
+                isError = amountText.isNotBlank() && amount == null,
+                supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth().focusRequester(amountFocus),
+            )
+            DropdownField(
+                label = if (type == TxnType.TRANSFER) "From account" else "Account",
+                options = fromOptions,
+                selected = account,
+                optionLabel = { it?.displayName() ?: "Choose account" },
+                onSelect = { if (it != null) accountId = it.id },
+            )
+            if (type == TxnType.TRANSFER) {
                 DropdownField(
-                    label = if (type == TxnType.TRANSFER) "From account" else "Account",
-                    options = fromOptions,
-                    selected = account,
+                    label = "To account",
+                    options = accounts.filter { it.id != account?.id },
+                    selected = accounts.find { it.id == toAccountId && it.id != account?.id },
                     optionLabel = { it?.displayName() ?: "Choose account" },
-                    onSelect = { if (it != null) accountId = it.id },
+                    onSelect = { if (it != null) toAccountId = it.id },
                 )
-                if (type == TxnType.TRANSFER) {
-                    DropdownField(
-                        label = "To account",
-                        options = accounts.filter { it.id != account?.id },
-                        selected = accounts.find { it.id == toAccountId && it.id != account?.id },
-                        optionLabel = { it?.displayName() ?: "Choose account" },
-                        onSelect = { if (it != null) toAccountId = it.id },
-                    )
-                } else {
-                    DropdownField(
-                        label = "Category",
-                        options = listOf<Category?>(null) + typeCategories,
-                        selected = category,
-                        optionLabel = { it?.name ?: "Uncategorised" },
-                        onSelect = { categoryId = it?.id; categoryTouched = true },
-                    )
-                }
-                DateField("Date", date, { if (it != null) date = it })
-                OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, singleLine = true)
-                if (!isNew) {
-                    Row {
-                        // Same transaction again today, e.g. the daily auto fare.
-                        TextButton(enabled = valid, onClick = {
-                            onSave(build().copy(id = newId(), date = LocalDate.now().toEpochDay(), createdAt = now()))
-                        }) { Text("Repeat today") }
-                        TextButton(onClick = { confirmDelete = true }) {
-                            Text("Delete", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
+            } else {
+                DropdownField(
+                    label = "Category",
+                    options = listOf<Category?>(null) + typeCategories,
+                    selected = category,
+                    optionLabel = { it?.name ?: "Uncategorised" },
+                    onSelect = { categoryId = it?.id; categoryTouched = true },
+                )
             }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = { onSave(build()) }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-
+            DateField("Date", date, { if (it != null) date = it })
+            OutlinedTextField(
+                note,
+                { note = it },
+                label = { Text("Note (optional)") },
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!isNew) {
+                TextButton(enabled = valid, onClick = {
+                    onSave(build().copy(id = newId(), date = LocalDate.now().toEpochDay(), createdAt = now()))
+                }) { Text("Repeat today") }
+            }
+        }
+    }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete this transaction?") },
-            text = { Text("The account balance will be updated.") },
-            confirmButton = {
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete this transaction?",
+            message = "The account balance will be updated.",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
         )
     }
 }

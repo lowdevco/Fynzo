@@ -1,6 +1,22 @@
 package com.lowdevco.fynzo
 
 import android.content.Intent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -10,28 +26,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.AccountBox
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.AppChrome
+import com.lowdevco.fynzo.ui.PageHeader
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -99,23 +107,80 @@ class MainActivity : ComponentActivity() {
             }
             FynzoTheme(dark) {
                 CompositionLocalProvider(LocalCurrency provides currency) {
-                    FynzoNav(addRequests.intValue) { addRequests.intValue++ }
+                    FynzoNav(addRequests.intValue, { addRequests.intValue++ }, { addRequests.intValue = 0 })
                 }
             }
         }
     }
 }
 
-private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
-    DASHBOARD("dashboard", "Home", Icons.Filled.Home),
-    TRANSACTIONS("transactions", "Transactions", Icons.AutoMirrored.Filled.List),
-    BUDGETS("budgets", "Budgets", Icons.Filled.ShoppingCart),
-    ACCOUNTS("accounts", "Accounts", Icons.Filled.AccountBox),
-    MORE("more", "More", Icons.Filled.Menu),
+private enum class Tab(val route: String, val label: String, val icon: Int) {
+    DASHBOARD("dashboard", "Home", R.drawable.ic_home),
+    TRANSACTIONS("transactions", "Transactions", R.drawable.ic_activity),
+    BUDGETS("budgets", "Budgets", R.drawable.ic_budgets),
+    MORE("more", "More", R.drawable.ic_more),
 }
 
-/** Screens opened from the More tab; the More tab stays highlighted on them. */
+/** Put clearance after the final item, never around the scrolling viewport. */
+@Composable
+internal fun PaddingValues.withDockSpace(inset: androidx.compose.ui.unit.Dp = 0.dp): PaddingValues {
+    val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+    return PaddingValues(
+        start = calculateStartPadding(direction) + inset,
+        end = calculateEndPadding(direction) + inset,
+        top = calculateTopPadding() + inset,
+        bottom = calculateBottomPadding() + 116.dp,
+    )
+}
+
+@Composable
+private fun Dock(route: String?, open: (String) -> Unit, add: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    // Fade only towards the gesture area, keeping the page visible beside the pill.
+    val fade = Brush.verticalGradient(
+        0f to colors.background.copy(alpha = 0f),
+        .35f to colors.background.copy(alpha = .15f),
+        .82f to colors.background.copy(alpha = .94f),
+        1f to colors.background,
+    )
+    val dark = colors.surface.luminance() < .5f
+    Box(Modifier.fillMaxWidth().background(fade).navigationBarsPadding()
+        .padding(horizontal = 28.dp, vertical = 14.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth(),
+            shape = CircleShape,
+            color = if (dark) Color(0xFF22252A).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f),
+            border = BorderStroke(0.75.dp, if (dark) Color.White.copy(alpha = .11f) else Color.Black.copy(alpha = .08f)),
+            shadowElevation = 6.dp,
+        ) {
+            Row(Modifier.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tab.entries.forEach { tab ->
+                    if (tab == Tab.BUDGETS) {
+                        Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = add), contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_plus), "Add transaction",
+                                Modifier.size(38.dp).background(Color(0xFF009B3E), CircleShape).padding(7.dp),
+                                tint = Color.White)
+                        }
+                    }
+                    val selected = route == tab.route
+                    val fill by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent)
+                    Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+                        .selectable(selected, role = Role.Tab, onClick = { open(tab.route) }),
+                        contentAlignment = Alignment.Center) {
+                        Icon(painterResource(tab.icon), tab.label,
+                            Modifier.size(42.dp).background(fill, CircleShape).padding(9.dp),
+                            tint = if (selected) colors.primary else colors.onSurface)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Destinations available from More. Detail screens use their own back navigation. */
 private val MoreScreens = listOf(
+    Triple("accounts", "Accounts", "Balances, cards and transfers"),
     Triple("profile", "Profile & sync", "Sign in with Google to sync with your own Drive"),
     Triple("upcoming", "Upcoming", "Bills, salary, EMIs, card bills and dues in one timeline"),
     Triple("stats", "Stats", "Income, spending, savings rate and categories by month or year"),
@@ -129,69 +194,143 @@ private val MoreScreens = listOf(
 )
 
 @Composable
-private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit) {
+private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit, onHandled: () -> Unit) {
     val nav = rememberNavController()
-    fun openTab(route: String) = nav.navigate(route) {
-        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
-    }
-    LaunchedEffect(addRequests) { if (addRequests > 0) openTab(Tab.TRANSACTIONS.route) }
-    val current by nav.currentBackStackEntryAsState()
-    val route = current?.destination?.route
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = route == tab.route || (tab == Tab.MORE && MoreScreens.any { it.first == route?.substringBefore('?') }),
-                        onClick = { openTab(tab.route) },
-                        icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label, maxLines = 1) },
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        NavHost(
-            navController = nav,
-            startDestination = Tab.DASHBOARD.route,
-            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-        ) {
-            composable(Tab.DASHBOARD.route) { DashboardScreen(onQuickAdd = onQuickAdd, onOpen = { nav.navigate(it) }) }
-            composable(Tab.TRANSACTIONS.route) { TransactionsScreen(addRequest = addRequests) }
-            composable(Tab.BUDGETS.route) { BudgetsScreen() }
-            composable(Tab.ACCOUNTS.route) { AccountsScreen() }
-            composable(Tab.MORE.route) { MoreScreen { nav.navigate(it) } }
-            composable("categories") { CategoriesScreen(onBack = nav::popBackStack) }
-            composable("goals") { JarsScreen(onBack = nav::popBackStack) }
-            composable("profile") { ProfileScreen(onBack = nav::popBackStack) }
-            composable("upcoming") { UpcomingScreen(onBack = nav::popBackStack) }
-            composable(
-                "stats?month={month}",
-                arguments = listOf(navArgument("month") { type = NavType.StringType; nullable = true; defaultValue = null }),
-            ) { StatsScreen(onBack = nav::popBackStack, month = it.arguments?.getString("month")) }
-            composable("fds") { FdsScreen(onBack = nav::popBackStack) }
-            composable("subscriptions") { SubscriptionsScreen(onBack = nav::popBackStack) }
-            composable("debts") { DebtsScreen(onBack = nav::popBackStack) }
-            composable("networth") { NetWorthScreen(onBack = nav::popBackStack) }
-            composable("settings") { SettingsScreen(onBack = nav::popBackStack) }
+    fun openTab(route: String) {
+        // Save tab state, but never reopen a nested detail page as a tab destination.
+        while (nav.currentDestination != null && Tab.entries.none { it.route == nav.currentDestination?.route }) {
+            if (!nav.popBackStack()) break
+        }
+        if (nav.currentDestination?.route == route) return
+        nav.navigate(route) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
         }
     }
+    LaunchedEffect(addRequests) {
+        if (addRequests > 0 && nav.currentDestination?.route != Tab.TRANSACTIONS.route) {
+            openTab(Tab.TRANSACTIONS.route)
+        }
+    }
+    val current by nav.currentBackStackEntryAsState()
+    val route = current?.destination?.route
+    AppChrome(openProfile = { nav.navigate("profile") { launchSingleTop = true } }) {
+        Box(Modifier.fillMaxSize()) {
+            NavHost(
+                navController = nav,
+                startDestination = Tab.DASHBOARD.route,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                composable(Tab.DASHBOARD.route) { DashboardScreen(onOpen = { if (it == "transactions") openTab(it) else nav.navigate(it) }) }
+                composable(Tab.TRANSACTIONS.route) { TransactionsScreen(addRequest = addRequests, onHandled = onHandled, onAccounts = { nav.navigate("accounts") }) }
+                composable(Tab.BUDGETS.route) { BudgetsScreen() }
+                composable("accounts") { AccountsScreen(onBack = nav::popBackStack) }
+                composable(Tab.MORE.route) { MoreScreen { nav.navigate(it) } }
+                composable("categories") { CategoriesScreen(onBack = nav::popBackStack) }
+                composable("goals") { JarsScreen(onBack = nav::popBackStack) }
+                composable("profile") { ProfileScreen(onBack = nav::popBackStack) }
+                composable("upcoming") { UpcomingScreen(onBack = nav::popBackStack) }
+                composable(
+                    "stats?month={month}",
+                    arguments = listOf(navArgument("month") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                ) { StatsScreen(onBack = nav::popBackStack, month = it.arguments?.getString("month")) }
+                composable("fds") { FdsScreen(onBack = nav::popBackStack) }
+                composable("subscriptions") { SubscriptionsScreen(onBack = nav::popBackStack) }
+                composable("debts") { DebtsScreen(onBack = nav::popBackStack) }
+                composable("networth") { NetWorthScreen(onBack = nav::popBackStack) }
+                composable("settings") { SettingsScreen(onBack = nav::popBackStack) }
+            }
+            // Only the pill covers the scrolling surface. No full-width bottom bar.
+            val topRoute = if (MoreScreens.any { it.first == route?.substringBefore('?') }) Tab.MORE.route else route
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                Dock(topRoute, { target ->
+                    if (route != target) openTab(target)
+                }, onQuickAdd)
+            }
+        }
+    }
+}
+
+private fun moreIcon(route: String): Int = when (route) {
+    "accounts" -> R.drawable.ic_wallet
+    "stats" -> R.drawable.ic_stats
+    "networth" -> R.drawable.ic_networth
+    "categories" -> R.drawable.ic_categories
+    "upcoming" -> R.drawable.ic_upcoming
+    "subscriptions" -> R.drawable.ic_recurring
+    "goals" -> R.drawable.ic_jars
+    "fds" -> R.drawable.ic_fds
+    "debts" -> R.drawable.ic_debts
+    "profile" -> R.drawable.ic_profile
+    else -> R.drawable.ic_settings
+}
+
+private fun moreBadgeColor(route: String): Color = when (route) {
+    "accounts" -> Color(0xFF6366F1)
+    "stats" -> Color(0xFF00A746)
+    "networth" -> Color(0xFF8B5CF6)
+    "categories" -> Color(0xFF64748B)
+    "upcoming" -> Color(0xFF00A746)
+    "subscriptions" -> Color(0xFF3B82F6)
+    "goals" -> Color(0xFF10B981)
+    "fds" -> Color(0xFFF59E0B)
+    "debts" -> Color(0xFFEC4899)
+    "profile" -> Color(0xFF00A746)
+    else -> Color(0xFF475569)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MoreScreen(open: (String) -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text("More") }) }) { padding ->
-        LazyColumn(contentPadding = padding) {
-            MoreScreens.forEach { (route, title, description) ->
-                item(key = route) {
-                    ListItem(
-                        headlineContent = { Text(title) },
-                        supportingContent = { Text(description) },
-                        modifier = Modifier.clickable { open(route) },
-                    )
+    Scaffold(topBar = { PageHeader("More") }) { padding ->
+        LazyColumn(contentPadding = padding.withDockSpace(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            val groups = listOf(
+                "Money" to listOf("accounts", "stats", "networth", "categories"),
+                "Planning" to listOf("upcoming", "subscriptions", "goals", "fds", "debts"),
+                "Preferences" to listOf("profile", "settings"),
+            )
+            groups.forEach { (section, routes) ->
+                item(key = section) {
+                    com.lowdevco.fynzo.ui.InsetGroup(section) {
+                        routes.forEachIndexed { index, route ->
+                            val (_, title, description) = MoreScreens.first { it.first == route }
+                            if (index > 0) com.lowdevco.fynzo.ui.InsetDivider()
+                            Row(
+                                Modifier.fillMaxWidth().clickable { open(route) }.padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(32.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(9.dp))
+                                        .background(moreBadgeColor(route)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painterResource(moreIcon(route)),
+                                        null,
+                                        Modifier.size(18.dp),
+                                        tint = Color.White,
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(title, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

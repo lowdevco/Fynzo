@@ -49,11 +49,11 @@ fun upcomingItems(
                 date = maxOf(due, today),
                 title = s.name,
                 detail = listOfNotNull(kind + emiLeft, s.accountId?.let { names[it] }, "added automatically".takeIf { s.autoAdd }).joinToString(" · "),
-                amount = sign * s.amount,
-                affectsBalance = s.accountId != null,
+                amount = sign * s.dueAmount(left),
+                affectsBalance = s.accountId != null && s.accountId in names,
                 overdue = due < today,
             )
-            due = nextDue(due, s.cycle)
+            due = nextDue(due, s.cycle, s.scheduleDay())
             left--
         }
     }
@@ -82,7 +82,7 @@ fun upcomingItems(
             title = if (lent) "${d.person} pays you back" else "Repay ${d.person}",
             detail = if (lent) "Lent" else "Borrowed",
             amount = if (lent) left else -left,
-            affectsBalance = d.accountId != null,
+            affectsBalance = d.accountId != null && d.accountId in names,
             overdue = due < today,
         )
     }

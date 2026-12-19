@@ -67,7 +67,7 @@ class Settings(private val context: Context) {
     }
 
     suspend fun signedIn(email: String, googleName: String) = context.store.edit {
-        if (it[EMAIL] != email) it.remove(DISPLAY_NAME)
+        if (it[EMAIL] != email) { it.remove(DISPLAY_NAME); it.remove(FORCE_PUSH) }
         it[EMAIL] = email
         it[GOOGLE_NAME] = googleName
         it[SYNC_ON] = true
@@ -75,9 +75,16 @@ class Settings(private val context: Context) {
     }
     suspend fun signOut() = context.store.edit {
         for (k in listOf(EMAIL, GOOGLE_NAME, DISPLAY_NAME, LAST_SYNC, SYNC_STATUS)) it.remove(k)
+        it.remove(FORCE_PUSH)
         it[SYNC_ON] = false
     }
     suspend fun setDisplayName(name: String) = context.store.edit { it[DISPLAY_NAME] = name }
+    suspend fun stopSyncForDeletion() = context.store.edit {
+        it[SYNC_ON] = false
+        it.remove(FORCE_PUSH)
+        it.remove(LAST_SYNC)
+        it.remove(SYNC_STATUS)
+    }
     suspend fun setSyncOn(on: Boolean) = context.store.edit { it[SYNC_ON] = on }
     suspend fun synced(time: Long) = context.store.edit { it[LAST_SYNC] = time; it.remove(SYNC_STATUS); it[FORCE_PUSH] = false }
     suspend fun setSyncStatus(text: String?) = context.store.edit { if (text == null) it.remove(SYNC_STATUS) else it[SYNC_STATUS] = text }

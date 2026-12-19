@@ -68,6 +68,7 @@ class V3FeaturesTest {
         restoreBackup(
             db,
             """{"format":"fynzo-backup","schemaVersion":2,"tables":{
+                "accounts":[],"categories":[],"transactions":[],"budgets":[],"subscriptions":[],"debts":[],"debt_payments":[],
                 "goals":[{"id":"g","name":"Trip","targetAmount":9000,"savedAmount":3000,"deadline":null,"updatedAt":0,"deletedAt":null}],
                 "assets":[{"id":"f","name":"Old FD","kind":"FD","value":7000,"updatedAt":0,"deletedAt":null}]}}""",
         )

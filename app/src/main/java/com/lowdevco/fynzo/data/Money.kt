@@ -7,12 +7,12 @@ import java.util.Locale
 
 private fun digits(currency: String) = Currency.getInstance(currency).defaultFractionDigits.coerceAtLeast(0)
 
+private val amountPattern = Regex("""[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:[.][0-9]*)?|[.][0-9]+)""")
+
 /** "12.50" -> 1250 for INR. Null if not a number or has more decimals than the currency allows. */
 fun parseAmount(text: String, currency: String): Long? = try {
-    BigDecimal(text.trim().replace(",", ""))
-        .setScale(digits(currency)) // throws if decimals would be lost
-        .unscaledValue()
-        .longValueExact()
+    text.trim().takeIf { amountPattern.matches(it) }?.let { BigDecimal(it.replace(",", "")) }
+        ?.setScale(digits(currency))?.unscaledValue()?.longValueExact()
 } catch (e: ArithmeticException) {
     null
 } catch (e: NumberFormatException) {

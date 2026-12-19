@@ -1,5 +1,7 @@
 package com.lowdevco.fynzo.data
 
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
@@ -20,9 +22,12 @@ private fun Txn.flowFor(accountId: String): Long = when {
 fun fdValue(fd: Account, txns: List<Txn>, onDay: Long): Long {
     val until = minOf(onDay, fd.maturityDate ?: onDay)
     val quarterly = (fd.interestRate ?: 0) / 40_000.0 // basis points per year -> fraction per quarter
-    val flows = listOf((fd.startDate ?: (fd.createdAt / 86_400_000)) to fd.openingBalance) +
-        txns.filter { it.deletedAt == null }.map { it.date to it.flowFor(fd.id) }
-    return flows.filter { (day, _) -> day <= onDay }.sumOf { (day, amount) ->
+    val createdDay = Instant.ofEpochMilli(fd.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+    val flows = (listOf((fd.startDate ?: createdDay) to fd.openingBalance) +
+        txns.filter { it.deletedAt == null }.map { it.date to it.flowFor(fd.id) })
+        .filter { (day, _) -> day <= onDay }
+    if (flows.sumOf { it.second } <= 0L) return 0L
+    return flows.sumOf { (day, amount) ->
         val quarters = 4 * (until - day).coerceAtLeast(0) / 365.0
         (amount * (1 + quarterly).pow(quarters)).roundToLong()
     }

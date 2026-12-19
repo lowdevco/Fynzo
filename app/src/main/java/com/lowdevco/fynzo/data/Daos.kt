@@ -5,6 +5,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
 
 @Dao
 interface AccountDao {
@@ -50,7 +51,7 @@ interface AccountDao {
     suspend fun createFd(fd: Account, amount: Long, from: String?) {
         upsert(fd.copy(openingBalance = if (from == null) amount else 0))
         if (from != null) {
-            upsertTxn(Txn(accountId = from, toAccountId = fd.id, amount = amount, type = TxnType.TRANSFER, date = fd.startDate ?: (now() / 86_400_000), note = "New FD"))
+            upsertTxn(Txn(accountId = from, toAccountId = fd.id, amount = amount, type = TxnType.TRANSFER, date = fd.startDate ?: LocalDate.now().toEpochDay(), note = "New FD"))
         }
     }
 
@@ -73,11 +74,27 @@ interface AccountDao {
         upsertTxn(Txn(accountId = fdId, toAccountId = to, amount = received, type = TxnType.TRANSFER, date = date, note = "FD closed"))
     }
 
-    /** Deletes the account and every transaction in or out of it. */
+    @Query("UPDATE subscriptions SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
+    suspend fun clearSubscriptionAccount(id: String, time: Long)
+
+    @Query("UPDATE debts SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
+    suspend fun clearDebtAccount(id: String, time: Long)
+
+    @Query("UPDATE debt_payments SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
+    suspend fun clearDebtPaymentAccount(id: String, time: Long)
+
+    @Query("UPDATE accounts SET securedByFdId = NULL, fdLimitPercent = NULL, updatedAt = :time WHERE securedByFdId = :id AND deletedAt IS NULL")
+    suspend fun clearSecuredByFd(id: String, time: Long)
+
+    /** Deletes the account, every transaction in or out of it, and clears references from recurring/debts/secured cards. */
     @Transaction
     suspend fun delete(id: String) {
         val time = now()
         softDeleteTxns(id, time)
+        clearSubscriptionAccount(id, time)
+        clearDebtAccount(id, time)
+        clearDebtPaymentAccount(id, time)
+        clearSecuredByFd(id, time)
         softDelete(id, time)
     }
 }
@@ -122,16 +139,30 @@ interface TxnDao {
     @Query("SELECT * FROM transactions WHERE deletedAt IS NULL AND type = :type ORDER BY createdAt DESC LIMIT 1")
     fun observeLatest(type: TxnType): Flow<Txn?>
 
+    @Query(
+        """SELECT t.*, a.name AS accountName, a.currency AS currency, ta.name AS toAccountName,
+               c.name AS categoryName, c.color AS categoryColor
+           FROM transactions t
+           JOIN accounts a ON a.id = t.accountId AND a.deletedAt IS NULL
+           LEFT JOIN accounts ta ON ta.id = t.toAccountId
+           LEFT JOIN categories c ON c.id = t.categoryId AND c.deletedAt IS NULL
+           WHERE t.deletedAt IS NULL
+             AND (t.toAccountId IS NULL OR ta.deletedAt IS NULL)
+           ORDER BY t.date DESC, t.createdAt DESC LIMIT 3"""
+    )
+    fun observeRecent(): Flow<List<TxnRow>>
+
     /** Transactions between two epoch days, newest first. Null filters mean "all". */
     @Query(
         """
         SELECT t.*, a.name AS accountName, a.currency AS currency, ta.name AS toAccountName,
                c.name AS categoryName, c.color AS categoryColor
         FROM transactions t
-        JOIN accounts a ON a.id = t.accountId
+        JOIN accounts a ON a.id = t.accountId AND a.deletedAt IS NULL
         LEFT JOIN accounts ta ON ta.id = t.toAccountId
         LEFT JOIN categories c ON c.id = t.categoryId AND c.deletedAt IS NULL
         WHERE t.deletedAt IS NULL
+          AND (t.toAccountId IS NULL OR ta.deletedAt IS NULL)
           AND t.date BETWEEN :fromDay AND :toDay
           AND (:accountId IS NULL OR t.accountId = :accountId OR t.toAccountId = :accountId)
           AND (:categoryId IS NULL OR t.categoryId = :categoryId)
@@ -222,23 +253,27 @@ interface SubscriptionDao {
     @Query("SELECT id FROM categories WHERE id = :id AND deletedAt IS NULL")
     suspend fun activeCategoryId(id: String): String?
 
+    @Query("SELECT id FROM accounts WHERE id = :id AND deletedAt IS NULL")
+    suspend fun activeAccountId(id: String): String?
+
     @Query("UPDATE subscriptions SET deletedAt = :time, updatedAt = :time WHERE id = :id")
     suspend fun softDelete(id: String, time: Long = now())
 
     /**
-     * Records one payment (or receipt, for income) on [date]: adds the transaction when an account is set,
+     * Records one payment (or receipt, for income) on [date]: adds the transaction when an active account is set,
      * counts down an EMI and moves the due date one cycle forward. The category falls back to the
      * seeded Bills / Salary category if the entry has none and that category still exists.
      */
     @Transaction
     suspend fun pay(subscription: Subscription, date: Long): Subscription {
-        subscription.accountId?.let { account ->
+        if (subscription.remaining != null && subscription.remaining <= 0) return subscription
+        subscription.accountId?.let { activeAccountId(it) }?.let { account ->
             val fallback = if (subscription.type == TxnType.INCOME) SALARY_CATEGORY_ID else BILLS_CATEGORY_ID
             upsertTxn(
                 Txn(
                     accountId = account,
                     categoryId = subscription.categoryId?.let { activeCategoryId(it) } ?: activeCategoryId(fallback),
-                    amount = subscription.amount,
+                    amount = subscription.dueAmount(),
                     type = subscription.type,
                     date = date,
                     note = subscription.name,
@@ -246,7 +281,8 @@ interface SubscriptionDao {
             )
         }
         val next = subscription.copy(
-            nextDueDate = nextDue(subscription.nextDueDate, subscription.cycle),
+            nextDueDate = nextDue(subscription.nextDueDate, subscription.cycle, subscription.scheduleDay()),
+            anchorDay = subscription.scheduleDay(),
             remaining = subscription.remaining?.minus(1),
             updatedAt = now(),
         )

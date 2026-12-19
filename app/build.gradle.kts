@@ -1,9 +1,14 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.room)
 }
+
+val isolatedTests = providers.gradleProperty("isolatedTests").isPresent
+if (isolatedTests) layout.buildDirectory.set(layout.projectDirectory.dir("build/isolated"))
 
 android {
     namespace = "com.lowdevco.fynzo"
@@ -13,11 +18,28 @@ android {
 
     defaultConfig {
         applicationId = "com.lowdevco.fynzo"
+        // Keep connected tests separate from an installed development copy.
+        if (isolatedTests) applicationIdSuffix = ".isolatedtests"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release key details live in keystore.properties (git-ignored). Without it, release builds stay unsigned.
+    val keystoreFile = rootProject.file("keystore.properties")
+    if (keystoreFile.exists()) {
+        val keys = Properties().apply { keystoreFile.inputStream().use { load(it) } }
+        signingConfigs {
+            create("release") {
+                storeFile = file(keys.getProperty("storeFile"))
+                storePassword = keys.getProperty("storePassword")
+                keyAlias = keys.getProperty("keyAlias")
+                keyPassword = keys.getProperty("keyPassword")
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
     }
 
     compileOptions {

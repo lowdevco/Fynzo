@@ -16,16 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Card
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -56,16 +51,14 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lowdevco.fynzo.data.FynzoDatabase
 import com.lowdevco.fynzo.data.formatAmount
 import com.lowdevco.fynzo.db
+import com.lowdevco.fynzo.withDockSpace
 import com.lowdevco.fynzo.FynzoApp
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import kotlinx.coroutines.launch
 import com.lowdevco.fynzo.data.isEveryday
 import com.lowdevco.fynzo.ui.appCurrency
-import com.lowdevco.fynzo.ui.categories.ColorDot
 import com.lowdevco.fynzo.ui.upcoming.UpcomingInputs
 import com.lowdevco.fynzo.ui.upcoming.UpcomingRow
 import com.lowdevco.fynzo.ui.upcoming.UpcomingViewModel
@@ -95,8 +88,8 @@ class DashboardViewModel(db: FynzoDatabase) : ViewModel() {
     private val rows = db.txns().observe(months.first().atDay(1).toEpochDay(), thisMonth.atEndOfMonth().toEpochDay(), null, null)
     val monthly = rows.map { monthlyTotals(it, months) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), monthlyTotals(emptyList(), months))
-    val byCategory = rows.map { spendingByCategory(it, thisMonth) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val activity = rows.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val recent = db.txns().observeRecent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val changes = rows.map { spendingChanges(it, LocalDate.now()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null to emptyList())
     val forecast = combine(totalBalance, rows, db.subscriptions().observeAll()) { balance, r, recurring ->
@@ -113,53 +106,45 @@ private data class ChartColors(val income: Color, val expense: Color, val baseli
 
 @Composable
 private fun chartColors() = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
-    ChartColors(Color(0xFF338CED), Color(0xFFE76624), Color(0xFF474747), Color(0x14FFFFFF))
+    ChartColors(Color(0xFF54DA8A), Color(0xFFE76624), Color(0xFF474747), Color(0x14FFFFFF))
 } else {
-    ChartColors(Color(0xFF257DE0), Color(0xFFF47230), Color(0xFFC2C2C2), Color(0x0F000000))
+    ChartColors(Color(0xFF00964A), Color(0xFFF47230), Color(0xFFC2C2C2), Color(0x0F000000))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
-    onQuickAdd: () -> Unit = {},
     onOpen: (String) -> Unit = {},
     upcomingVm: UpcomingViewModel = viewModel(factory = UpcomingViewModel.Factory),
     vm: DashboardViewModel = viewModel(factory = DashboardViewModel.Factory)) {
     val balance by vm.totalBalance.collectAsStateWithLifecycle()
     val monthly by vm.monthly.collectAsStateWithLifecycle()
-    val byCategory by vm.byCategory.collectAsStateWithLifecycle()
+    val activity by vm.activity.collectAsStateWithLifecycle()
+    val recent by vm.recent.collectAsStateWithLifecycle()
     val changes by vm.changes.collectAsStateWithLifecycle()
     val forecast by vm.forecast.collectAsStateWithLifecycle()
     val upcomingInputs by upcomingVm.inputs.collectAsStateWithLifecycle()
     val app = LocalContext.current.applicationContext as FynzoApp
-    val profile by app.settings.profile.collectAsStateWithLifecycle(null)
     val update by app.settings.availableUpdate.collectAsStateWithLifecycle(null)
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val now = monthly.last()
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(profile?.name?.takeIf { it.isNotBlank() }?.let { "Hi, ${it.substringBefore(' ')}" } ?: "Fynzo") },
-                actions = {
-                    IconButton(onClick = { onOpen("profile") }) { Icon(Icons.Filled.AccountCircle, contentDescription = "Profile and sync") }
-                },
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = onQuickAdd) { Icon(Icons.Filled.Add, contentDescription = "Add transaction") }
-        },
+        topBar = { com.lowdevco.fynzo.ui.PageHeader("Fynzo") },
     ) { padding ->
         Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.padding(top = padding.calculateTopPadding())
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = padding.withDockSpace().calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             update?.let { u ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
+                com.lowdevco.fynzo.ui.Panel {
+                    Column {
                         Text("Fynzo ${u.tag} is available", style = MaterialTheme.typography.titleMedium)
-                        Text("Download it and tap Install. Your data stays.", style = MaterialTheme.typography.bodySmall)
+                        Text("Download it and tap Install. Your data stays.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
                             TextButton(onClick = { uriHandler.openUri(u.url) }) { Text("Download") }
                             TextButton(onClick = { scope.launch { app.settings.dismissUpdate(u.tag) } }) { Text("Not now") }
@@ -167,13 +152,18 @@ fun DashboardScreen(
                     }
                 }
             }
-            StatCard("Total balance", formatAmount(balance, appCurrency), Modifier.fillMaxWidth(), big = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                StatCard("Income this month", formatAmount(now.income, appCurrency), Modifier.weight(1f))
-                StatCard("Spent this month", formatAmount(now.expense, appCurrency), Modifier.weight(1f))
-            }
-            // Under the balance: tap the card, or a month, for the detailed Stats page.
-            Card(onClick = { onOpen("stats") }, modifier = Modifier.fillMaxWidth()) {
+            BalancePanel(balance, now) { onOpen("accounts") }
+            SpendingPanel(activity, monthly, onOpen)
+            RecentActivity(recent) { onOpen("transactions") }
+            ComingUpCard(upcomingInputs, onOpen)
+            InsightsCard(forecast, changes)
+            androidx.compose.material3.Surface(
+                onClick = { onOpen("stats") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Income vs expenses", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -182,24 +172,6 @@ fun DashboardScreen(
                     IncomeExpenseChart(monthly, selected = monthly.lastIndex, onSelect = { onOpen("stats?month=${monthly[it].month}") })
                 }
             }
-            ComingUpCard(upcomingInputs, onOpen)
-            InsightsCard(forecast, changes)
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Spending by category · ${vm.thisMonth.format(LongMonth)}", style = MaterialTheme.typography.titleMedium)
-                    CategoryBars(byCategory)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatCard(label: String, value: String, modifier: Modifier = Modifier, big: Boolean = false) {
-    Card(modifier) {
-        Column(Modifier.padding(16.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = if (big) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge)
         }
     }
 }
@@ -209,7 +181,7 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
 fun IncomeExpenseChart(data: List<MonthTotal>, selected: Int, onSelect: (Int) -> Unit, height: Dp = 160.dp) {
     if (data.isEmpty()) return
     val colors = chartColors()
-    val pick = data[selected.coerceIn(0, data.lastIndex)]
+    val pick = data.getOrNull(selected)
 
     // Legend: two series, so identity never relies on colour alone.
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -262,10 +234,12 @@ fun IncomeExpenseChart(data: List<MonthTotal>, selected: Int, onSelect: (Int) ->
         }
     }
     // The selected month's exact numbers.
-    Text(
-        "${pick.month.format(LongMonth)}: income ${formatAmount(pick.income, appCurrency)} · expenses ${formatAmount(pick.expense, appCurrency)}",
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    if (pick != null) {
+        Text(
+            "${pick.month.format(LongMonth)}: income ${formatAmount(pick.income, appCurrency)} · expenses ${formatAmount(pick.expense, appCurrency)}",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
 }
 
 @Composable
@@ -278,39 +252,17 @@ private fun LegendKey(color: Color, label: String) {
 }
 
 @Composable
-private fun CategoryBars(data: List<CategorySpend>) {
-    if (data.isEmpty()) {
-        Text("No expenses this month yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        return
-    }
-    val barColor = chartColors().income // one series of magnitudes: a single hue
-    val max = data.first().total.coerceAtLeast(1)
-    data.forEach { c ->
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ColorDot(c.color ?: 0xFF6E7681.toInt(), Modifier.size(12.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(c.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text(formatAmount(c.total, appCurrency), style = MaterialTheme.typography.bodyMedium)
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth(c.total.toFloat() / max)
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(barColor),
-            )
-        }
-    }
-}
-
-@Composable
 private fun InsightsCard(forecast: Forecast?, changes: Pair<SpendChange?, List<SpendChange>>) {
     val (total, categories) = changes
     if (forecast == null && total == null && categories.isEmpty()) return
     val cur = appCurrency
     fun pct(c: SpendChange) = if (c.percent >= 0) "up ${c.percent}%" else "down ${-c.percent}%"
-    Card(Modifier.fillMaxWidth()) {
+    androidx.compose.material3.Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Insights", style = MaterialTheme.typography.titleMedium)
             forecast?.let { f ->
@@ -341,7 +293,12 @@ private fun InsightsCard(forecast: Forecast?, changes: Pair<SpendChange?, List<S
 private fun ComingUpCard(inputs: UpcomingInputs, onOpen: (String) -> Unit) {
     val cur = appCurrency
     val items = inputs.build({ formatAmount(it, cur) }, LocalDate.now().toEpochDay() + 7)
-    Card(Modifier.fillMaxWidth()) {
+    androidx.compose.material3.Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = com.lowdevco.fynzo.ui.fynzoCardBorder(),
+    ) {
         Column(Modifier.padding(top = 16.dp, bottom = 4.dp)) {
             Text("Coming up this week", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
             if (items.isEmpty()) Text("Nothing due in the next 7 days.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -1,6 +1,8 @@
 package com.lowdevco.fynzo.sync
 
 import android.content.Context
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -27,15 +29,31 @@ import java.util.concurrent.TimeUnit
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        syncLock.withLock { sync() }
+    }
+
+    private suspend fun sync(): Result {
         val app = applicationContext as FynzoApp
         val settings = app.settings
-        if (settings.profile.first() == null || !settings.syncOn.first()) return@withContext Result.success()
-        try {
+        if (settings.profile.first() == null || !settings.syncOn.first()) return Result.success()
+        return try {
             val token = GoogleAuth.tokenSilently(app) ?: throw SignInNeeded()
             val drive = Drive(token)
-            val id = drive.findFile()
-            if (id != null && !settings.forcePush.first()) mergeSnapshot(app.db, drive.download(id))
-            drive.upload(id, exportBackup(app.db))
+            if (!drive.profile().second.equals(settings.profile.first()?.email, ignoreCase = true)) throw SignInNeeded()
+            val files = drive.findFiles()
+            val id = files.firstOrNull()
+            val revision = id?.let { drive.revision(it) }
+            val replace = settings.forcePush.first()
+            if (replace && files.size > 1) throw BackupException("Your Drive has more than one Fynzo sync copy, so the restore can't replace it. In Settings > Danger Zone, delete Fynzo data from Google Drive, then turn sync back on.")
+            if (!replace) {
+                // Concurrent first uploads may have created multiple files. Merge all
+                // and write to the same deterministic primary without deleting any.
+                for (file in files) mergeSnapshot(app.db, drive.download(file))
+            }
+            val snapshot = exportBackup(app.db)
+            if (files != drive.findFiles() || (id != null && drive.revision(id) != revision)) throw DriveConflict()
+            if (!settings.syncOn.first()) return Result.success()
+            drive.upload(id, snapshot, revision)
             settings.synced(now())
             Result.success()
         } catch (e: SignInNeeded) {
@@ -44,6 +62,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (e: BackupException) {
             settings.setSyncStatus(e.message)
             Result.success()
+        } catch (e: DriveConflict) {
+            settings.setSyncStatus("Drive changed during sync. Will retry.")
+            Result.retry()
         } catch (e: IOException) {
             // Network dropped or Google hiccuped: try again later with backoff.
             settings.setSyncStatus("Couldn't reach Google Drive. Will retry.")
@@ -56,6 +77,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     companion object {
+        internal val syncLock = Mutex()
         private val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
         /** Sync soon (after [delaySeconds], so a burst of edits becomes one sync), as soon as there's internet. */

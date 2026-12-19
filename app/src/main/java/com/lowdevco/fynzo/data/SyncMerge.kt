@@ -19,7 +19,7 @@ fun mergeSnapshot(db: FynzoDatabase, json: String): Int {
     val sql = db.openHelper.writableDatabase
     val version = root.optInt("schemaVersion")
     if (version > sql.version) throw BackupException("Another phone uses a newer Fynzo. Update this app to keep syncing.")
-    val tables = root.optJSONObject("tables") ?: return 0
+    val tables = validateTables(db, root)
     var changed = 0
     db.runInTransaction {
         for (table in Tables) {
@@ -32,7 +32,17 @@ fun mergeSnapshot(db: FynzoDatabase, json: String): Int {
                     if (c.moveToFirst()) c.getLong(0) else null
                 }
                 if (localTime == null || remoteTime > localTime) {
-                    // shortcut: two phones adding a budget for the same category and month keep the one merged last.
+                    // Separate devices can create distinct IDs for the same unique budget.
+                    if (table == "budgets") {
+                        val winner = sql.query(
+                            "SELECT id, updatedAt FROM budgets WHERE categoryId = ? AND month = ?",
+                            arrayOf(row.getString("categoryId"), row.getString("month"))
+                        ).use { c ->
+                            c.moveToFirst() && (c.getLong(1) > remoteTime ||
+                                (c.getLong(1) == remoteTime && c.getString(0) >= id))
+                        }
+                        if (winner) continue
+                    }
                     sql.insert(table, SQLiteDatabase.CONFLICT_REPLACE, rowValues(row, table))
                     changed++
                 }

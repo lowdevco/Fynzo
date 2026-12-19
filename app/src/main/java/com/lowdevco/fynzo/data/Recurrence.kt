@@ -8,15 +8,17 @@ const val SALARY_CATEGORY_ID = "default-income-salary"
 
 /**
  * The due date one cycle after [epochDay].
- * shortcut: a bill on the 31st drifts to the 28th after February; store the original day if users notice.
+ * Keep the original day when a shorter month clamps the due date.
  */
-fun nextDue(epochDay: Long, cycle: Cycle): Long {
+fun nextDue(epochDay: Long, cycle: Cycle, anchor: Int? = null): Long {
     val d = LocalDate.ofEpochDay(epochDay)
-    return when (cycle) {
+    val next = when (cycle) {
         Cycle.WEEKLY -> d.plusWeeks(1)
         Cycle.MONTHLY -> d.plusMonths(1)
         Cycle.YEARLY -> d.plusYears(1)
-    }.toEpochDay()
+    }
+    if (cycle == Cycle.WEEKLY) return next.toEpochDay()
+    return next.withDayOfMonth(minOf(anchor ?: d.dayOfMonth, next.lengthOfMonth())).toEpochDay()
 }
 
 /** Roughly what a subscription costs per month, for the total at the top of the list. */
@@ -36,7 +38,7 @@ fun dueLabel(dueDay: Long, today: Long): String = when (val days = dueDay - toda
 
 /**
  * Monthly EMI for a [total] repaid over [months] (no interest added: enter the total you'll pay).
- * shortcut: rounds down, so the last EMI can be a few paise short of the total; fine for tracking.
+ * The final payment includes the division remainder.
  */
 fun emiInstallment(total: Long, months: Int): Long = total / months
 
@@ -50,8 +52,13 @@ fun rolloverCarry(previous: List<BudgetRow>): Map<String, Long> =
 /** How far along an EMI is. [paid] and [total] are null when the tenure isn't known (EMIs from before v4). */
 data class EmiProgress(val paid: Int?, val total: Int?, val left: Int, val repaid: Long?, val outstanding: Long)
 
+fun Subscription.dueAmount(left: Int? = remaining) = amount + if (left == 1) finalExtra else 0L
+
+fun Subscription.scheduleDay() = anchorDay ?: LocalDate.ofEpochDay(nextDueDate).dayOfMonth
+
 fun emiProgress(s: Subscription): EmiProgress? {
     val left = s.remaining ?: return null
     val paid = s.totalPayments?.let { (it - left).coerceAtLeast(0) }
-    return EmiProgress(paid, s.totalPayments, left, paid?.let { it * s.amount }, left * s.amount)
+    return EmiProgress(paid, s.totalPayments, left, paid?.let { it * s.amount + if (left == 0) s.finalExtra else 0L },
+        left * s.amount + if (left > 0) s.finalExtra else 0L)
 }

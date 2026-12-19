@@ -3,7 +3,9 @@ package com.lowdevco.fynzo.ui.accounts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,21 +14,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
+import com.lowdevco.fynzo.ui.RecordRow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.lowdevco.fynzo.ui.PageHeader
+import com.lowdevco.fynzo.ui.Summary
+import com.lowdevco.fynzo.ui.EmptyPanel
+import com.lowdevco.fynzo.withDockSpace
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lowdevco.fynzo.data.Account
+import com.lowdevco.fynzo.data.AccountWithBalance
 import com.lowdevco.fynzo.data.FynzoDatabase
 import com.lowdevco.fynzo.data.cardStatus
 import com.lowdevco.fynzo.data.isEveryday
@@ -66,9 +69,9 @@ class AccountsViewModel(private val db: FynzoDatabase) : ViewModel() {
     private val dao = db.accounts()
     /** All accounts, jars and FDs included: cards need FD balances for FD-backed limits. */
     val all = dao.observeWithBalance()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    // Enough history to cover any card's current statement cycle.
-    val recent = db.txns().observe(LocalDate.now().toEpochDay() - 62, LocalDate.now().toEpochDay(), null, null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    // Enough history to cover any card's current statement cycle; cardStatus caps at today.
+    val recent = db.txns().observe(LocalDate.now().toEpochDay() - 62, Long.MAX_VALUE, null, null)
         .map { rows -> rows.map { it.txn } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -92,78 +95,129 @@ val AccountType.label: String
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountsScreen(vm: AccountsViewModel = viewModel(factory = AccountsViewModel.Factory)) {
+fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory = AccountsViewModel.Factory)) {
     val all by vm.all.collectAsStateWithLifecycle()
     // Savings jars and FDs have their own screens under More.
-    val accounts = all.filter { it.account.type.isEveryday }
-    val fds = all.filter { it.account.type == AccountType.FD }
+    val allState = all
+    val accounts = allState?.filter { it.account.type.isEveryday }
+    val fds = allState.orEmpty().filter { it.account.type == AccountType.FD }
     val askNotifications = rememberAskNotifications()
     val recent by vm.recent.collectAsStateWithLifecycle()
     val today = LocalDate.now().toEpochDay()
+    var viewing by remember { mutableStateOf<AccountWithBalance?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
+    var deletingAccount by remember { mutableStateOf<Account?>(null) }
     val currency = appCurrency
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Accounts") }) },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { editing = Account(name = "", type = AccountType.CASH, openingBalance = 0, currency = currency) }) {
-                Icon(Icons.Filled.Add, contentDescription = "Add account")
-            }
-        },
+        topBar = { PageHeader("Accounts", onBack, action = "Add", onAction = {
+            editing = Account(name = "", type = AccountType.CASH, openingBalance = 0, currency = currency)
+        }) },
     ) { padding ->
-        LazyColumn(contentPadding = padding) {
+        LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
-                Card(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Total balance", style = MaterialTheme.typography.labelLarge)
-                        Text(formatAmount(accounts.sumOf { it.balance }, appCurrency), style = MaterialTheme.typography.headlineMedium)
+                Summary("Total balance", formatAmount(accounts.orEmpty().sumOf { it.balance }, appCurrency))
+            }
+            when {
+                accounts == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
+                accounts.isEmpty() -> item { EmptyPanel("Your first account", "Tap Add to create a cash, bank or credit account.", com.lowdevco.fynzo.R.drawable.ic_wallet) }
+                else -> {
+                val everydayOnly = accounts.filter { it.account.type != AccountType.CREDIT }
+                val creditOnly = accounts.filter { it.account.type == AccountType.CREDIT }
+                listOf("Bank & cash" to everydayOnly, "Credit cards" to creditOnly)
+                    .filter { it.second.isNotEmpty() }
+                    .forEach { (section, list) ->
+                        item(key = "sec-$section") {
+                            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                com.lowdevco.fynzo.ui.InsetGroup(section) {
+                                    list.forEachIndexed { idx, row ->
+                                        if (idx > 0) com.lowdevco.fynzo.ui.InsetDivider()
+                                        val (account, balance) = row
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable { viewing = row }.padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(account.name, style = MaterialTheme.typography.titleSmall)
+                                                if (account.type != AccountType.CREDIT) {
+                                                    Text(account.type.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                } else {
+                                                    val card = cardStatus(row, recent, today, fds.find { it.account.id == account.securedByFdId }?.balance)
+                                                    val due = card.dueDate?.let { d ->
+                                                        if (card.owed > 0) "Pay ${formatAmount(card.owed, account.currency)} by ${LocalDate.ofEpochDay(d).format(DayFormat)} (${dueLabel(d, today)})"
+                                                        else "Nothing to pay"
+                                                    }
+                                                    Text(
+                                                        listOfNotNull(
+                                                            "${formatAmount(card.cycleSpend, account.currency)} spent this cycle",
+                                                            card.limit?.let { limit ->
+                                                                val avail = card.available!!
+                                                                (if (avail < 0) "Over limit by ${formatAmount(-avail, account.currency)}" else "${formatAmount(avail, account.currency)} available") +
+                                                                    " (${card.usedPercent ?: 0}% used)"
+                                                            },
+                                                            due ?: "Add due day for reminders",
+                                                        ).joinToString(" · "),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = if ((card.available ?: 0) < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                formatAmount(balance, account.currency),
+                                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = if (balance < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if (accounts.isEmpty()) {
-                item { Text("No accounts yet. Tap + to add one.", Modifier.padding(16.dp)) }
-            }
-            items(accounts, key = { it.account.id }) { row ->
-                val (account, balance) = row
-                ListItem(
-                    headlineContent = { Text(account.name) },
-                    supportingContent = {
-                        if (account.type != AccountType.CREDIT) Text(account.type.label) else {
-                            val card = cardStatus(row, recent, today, fds.find { it.account.id == account.securedByFdId }?.balance)
-                            val due = card.dueDate?.let { d ->
-                                if (card.owed > 0) "Pay ${formatAmount(card.owed, account.currency)} by ${LocalDate.ofEpochDay(d).format(DayFormat)} (${dueLabel(d, today)})"
-                                else "Nothing to pay"
-                            }
-                            Text(
-                                listOfNotNull(
-                                    "Credit card · ${formatAmount(card.cycleSpend, account.currency)} spent this cycle",
-                                    card.limit?.let { limit ->
-                                        val avail = card.available!!
-                                        (if (avail < 0) "Over limit by ${formatAmount(-avail, account.currency)}" else "${formatAmount(avail, account.currency)} available") +
-                                            " of ${formatAmount(limit, account.currency)} (${card.usedPercent ?: 0}% used)"
-                                    },
-                                    due ?: "Add the due day to get reminders",
-                                ).joinToString("\n"),
-                                color = if ((card.available ?: 0) < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    trailingContent = {
-                        Text(
-                            formatAmount(balance, account.currency),
-                            color = if (balance < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
-                    modifier = Modifier.clickable { editing = account },
-                )
-            }
         }
+    }
+
+    viewing?.let { row ->
+        val acc = row.account
+        val card = if (acc.type == AccountType.CREDIT) cardStatus(row, recent, today, fds.find { it.account.id == acc.securedByFdId }?.balance) else null
+        com.lowdevco.fynzo.ui.FynzoDetailSheet(
+            title = acc.name,
+            heroValue = formatAmount(row.balance, acc.currency),
+            heroSubtitle = acc.type.label,
+            heroColor = if (row.balance < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            badge = acc.type.label,
+            badgeColor = if (acc.type == AccountType.CREDIT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            details = buildList {
+                add("Account name" to acc.name)
+                add("Type" to acc.type.label)
+                if (card != null) {
+                    add("Spent this cycle" to formatAmount(card.cycleSpend, acc.currency))
+                    card.limit?.let { add("Credit limit" to formatAmount(it, acc.currency)) }
+                    card.available?.let { add("Available limit" to formatAmount(it, acc.currency)) }
+                    card.dueDate?.let { add("Next due date" to LocalDate.ofEpochDay(it).format(DayFormat)) }
+                }
+            },
+            onDismiss = { viewing = null },
+            onEdit = { viewing = null; editing = acc },
+            onDelete = { viewing = null; deletingAccount = acc },
+        )
+    }
+
+    deletingAccount?.let { acc ->
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${acc.name}?",
+            message = "All transactions in this account will be deleted too.",
+            onDismiss = { deletingAccount = null },
+            onConfirm = { vm.delete(acc.id); deletingAccount = null },
+        )
     }
 
     editing?.let { account ->
         AccountDialog(
             account = account,
-            isNew = accounts.none { it.account.id == account.id },
+            isNew = accounts.orEmpty().none { it.account.id == account.id },
             fds = fds.map { it.account },
             onDismiss = { editing = null },
             onSave = {
@@ -207,112 +261,113 @@ private fun AccountDialog(
         ((statementDay.isBlank() || day(statementDay) != null) && (dueDay.isBlank() || day(dueDay) != null) &&
             (if (fd != null) percent != null else limitText.isBlank() || limit != null))
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New account" else "Edit account") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AccountType.entries.filter { it.isEveryday }.forEach {
-                        FilterChip(selected = type == it, onClick = { type = it }, label = { Text(it.label) })
-                    }
-                }
-                OutlinedTextField(
-                    opening, { opening = it },
-                    label = { Text(if (type == AccountType.CREDIT) "Amount owed now" else "Opening balance") },
-                    isError = parsed == null,
-                    supportingText = if (parsed == null) ({ Text("Enter a number, max 2 decimals") }) else null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    com.lowdevco.fynzo.ui.FynzoFormDialog(
+        title = if (isNew) "New account" else "Edit account",
+        confirmLabel = "Save",
+        confirmEnabled = name.isNotBlank() && parsed != null && daysOk,
+        onDismiss = onDismiss,
+        onConfirm = {
+            val credit = type == AccountType.CREDIT
+            onSave(
+                account.copy(
+                    name = name.trim(), type = type, openingBalance = parsed!! * sign,
+                    statementDay = if (credit) day(statementDay) else null,
+                    dueDay = if (credit) day(dueDay) else null,
+                    creditLimit = if (credit && fd == null) limit else null,
+                    securedByFdId = if (credit) fd?.id else null,
+                    fdLimitPercent = if (credit && fd != null) percent else null,
                 )
-                if (type == AccountType.CREDIT) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            statementDay, { statementDay = it.filter(Char::isDigit).take(2) },
-                            label = { Text("Statement day") },
-                            isError = statementDay.isNotBlank() && day(statementDay) == null,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            dueDay, { dueDay = it.filter(Char::isDigit).take(2) },
-                            label = { Text("Due day") },
-                            isError = dueDay.isNotBlank() && day(dueDay) == null,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    DropdownField(
-                        label = "Limit backed by an FD?",
-                        options = listOf<Account?>(null) + fds,
-                        selected = fd,
-                        optionLabel = { it?.name ?: "No, fixed limit" },
-                        onSelect = { fdId = it?.id },
-                    )
-                    if (fd == null) {
-                        OutlinedTextField(
-                            limitText, { limitText = it },
-                            label = { Text("Total credit limit") },
-                            isError = limitText.isNotBlank() && limit == null,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        )
-                    } else {
-                        OutlinedTextField(
-                            percentText, { percentText = it.filter(Char::isDigit).take(3) },
-                            label = { Text("Limit as % of the FD") },
-                            isError = percent == null,
-                            supportingText = { Text("Banks usually give 80-90% of the FD amount") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        )
-                    }
-                    Text(
-                        "Days are day of the month (1-31). Pay the card with a Transfer from your bank so it isn't counted as spending twice.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (!isNew) {
-                    TextButton(onClick = { confirmDelete = true }) {
-                        Text("Delete account", color = MaterialTheme.colorScheme.error)
-                    }
-                }
+            )
+        },
+        onDelete = if (!isNew) ({ confirmDelete = true }) else null,
+    ) {
+        OutlinedTextField(
+            name,
+            { name = it },
+            label = { Text("Name") },
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AccountType.entries.filter { it.isEveryday }.forEach {
+                FilterChip(selected = type == it, onClick = { type = it }, label = { Text(it.label) })
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank() && parsed != null && daysOk,
-                onClick = {
-                    val credit = type == AccountType.CREDIT
-                    onSave(
-                        account.copy(
-                            name = name.trim(), type = type, openingBalance = parsed!! * sign,
-                            statementDay = if (credit) day(statementDay) else null,
-                            dueDay = if (credit) day(dueDay) else null,
-                            creditLimit = if (credit && fd == null) limit else null,
-                            securedByFdId = if (credit) fd?.id else null,
-                            fdLimitPercent = if (credit && fd != null) percent else null,
-                        )
-                    )
-                },
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+        OutlinedTextField(
+            opening, { opening = it },
+            label = { Text(if (type == AccountType.CREDIT) "Amount owed now" else "Opening balance") },
+            isError = parsed == null,
+            supportingText = if (parsed == null) ({ Text("Enter a number, max 2 decimals") }) else null,
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (type == AccountType.CREDIT) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    statementDay, { statementDay = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Statement day") },
+                    isError = statementDay.isNotBlank() && day(statementDay) == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    dueDay, { dueDay = it.filter(Char::isDigit).take(2) },
+                    label = { Text("Due day") },
+                    isError = dueDay.isNotBlank() && day(dueDay) == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            DropdownField(
+                label = "Limit backed by an FD?",
+                options = listOf<Account?>(null) + fds,
+                selected = fd,
+                optionLabel = { it?.name ?: "No, fixed limit" },
+                onSelect = { fdId = it?.id },
+            )
+            if (fd == null) {
+                OutlinedTextField(
+                    limitText, { limitText = it },
+                    label = { Text("Total credit limit") },
+                    isError = limitText.isNotBlank() && limit == null,
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                OutlinedTextField(
+                    percentText, { percentText = it.filter(Char::isDigit).take(3) },
+                    label = { Text("Limit as % of the FD") },
+                    isError = percent == null,
+                    supportingText = { Text("Banks usually give 80-90% of the FD amount") },
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                "Days are day of the month (1-31). Pay the card with a Transfer from your bank so it isn't counted as spending twice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${account.name}?") },
-            text = { Text("All transactions in this account will be deleted too.") },
-            confirmButton = {
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        com.lowdevco.fynzo.ui.FynzoDeleteDialog(
+            title = "Delete ${account.name}?",
+            message = "All transactions in this account will be deleted too.",
+            onDismiss = { confirmDelete = false },
+            onConfirm = onDelete,
         )
     }
 }

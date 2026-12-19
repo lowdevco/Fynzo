@@ -65,6 +65,17 @@ class InsightsTest {
         assertEquals(listOf(SpendChange("Food", 1300, 1000)), changes)
     }
 
+    @Test fun zeroBeforeSpendDoesNotDivideByZero() {
+        val today = java.time.LocalDate.of(2026, 12, 10)
+        val rows = listOf(
+            row(500, today, "Food"),
+            row(0, java.time.LocalDate.of(2026, 11, 5), "Food"),
+        )
+        val (total, changes) = spendingChanges(rows, today)
+        assertEquals(null, total)
+        assertEquals(emptyList<SpendChange>(), changes)
+    }
+
     @Test fun forecastAddsUpcomingRecurringAndDailySpend() {
         val today = java.time.LocalDate.of(2026, 12, 10) // 21 days left
         val rows = listOf(row(1000, today.minusDays(1), "Food"), row(50_000, today, "Salary", TxnType.INCOME))

@@ -27,6 +27,14 @@ class FdTest {
         assertEquals(fdValue(fd, emptyList(), 365), fdValue(fd.copy(maturityDate = 365), emptyList(), 2000))
     }
 
+    @Test fun closedFdReturnsZero() {
+        val closeTxns = listOf(
+            Txn(accountId = "fd", amount = 7_185_90, type = TxnType.INCOME, date = 365), // interest credited
+            Txn(accountId = "fd", toAccountId = "bank", amount = 107_185_90, type = TxnType.TRANSFER, date = 365), // transferred out
+        )
+        assertEquals(0L, fdValue(fd, closeTxns, 365))
+    }
+
     @Test fun cardLimitFromFdOrFixed() {
         val card = Account(name = "Card", type = AccountType.CREDIT, openingBalance = 0, creditLimit = 50_000)
         assertEquals(50_000L, cardLimit(card, null))
