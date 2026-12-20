@@ -135,7 +135,8 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
 
     Scaffold(
         topBar = { PageHeader("Budgets", action = "New budget",
-            onAction = if (free.isEmpty()) null else ({
+            // Wait for this month's rows: before they load every category looks free and Save would overwrite a budget.
+            onAction = if (rows == null || free.isEmpty()) null else ({
                 editing = Budget(categoryId = free.first().id, amount = 0, month = month.key())
             })) },
     ) { padding ->
@@ -353,7 +354,7 @@ private fun BudgetDialog(
     com.lowdevco.fynzo.ui.FynzoFormDialog(
         title = if (existing == null) "New budget" else "${existing.categoryName} budget",
         confirmLabel = "Save",
-        confirmEnabled = amount != null,
+        confirmEnabled = amount != null && (existing != null || choices.any { it.id == categoryId }),
         onDismiss = onDismiss,
         onConfirm = { onSave(budget.copy(categoryId = categoryId, amount = amount!!)) },
         onDelete = if (existing != null) ({ confirmDelete = true }) else null,

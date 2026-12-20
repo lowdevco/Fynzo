@@ -50,6 +50,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lowdevco.fynzo.data.FynzoDatabase
 import com.lowdevco.fynzo.data.formatAmount
+import com.lowdevco.fynzo.data.cappedByLoans
 import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.withDockSpace
 import com.lowdevco.fynzo.FynzoApp
@@ -64,7 +65,11 @@ import com.lowdevco.fynzo.ui.upcoming.UpcomingRow
 import com.lowdevco.fynzo.ui.upcoming.UpcomingViewModel
 import androidx.compose.material3.TextButton
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
@@ -76,24 +81,35 @@ private val ShortMonth = DateTimeFormatter.ofPattern("MMM")
 private val LongMonth = DateTimeFormatter.ofPattern("MMMM yyyy")
 private val DayMonth = DateTimeFormatter.ofPattern("d MMM")
 
+private fun monthsUpTo(month: YearMonth) = (MONTHS - 1 downTo 0).map { month.minusMonths(it.toLong()) }
+
+/** Today, kept inside [month] so figures never mix a new day with last month's rows. */
+private fun todayIn(month: YearMonth) = LocalDate.now().let { if (YearMonth.from(it) == month) it else month.atEndOfMonth() }
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DashboardViewModel(db: FynzoDatabase) : ViewModel() {
-    // Fixed when the screen opens; reopening the app on a new month picks up the new range.
-    val thisMonth: YearMonth = YearMonth.now()
-    private val months = (MONTHS - 1 downTo 0).map { thisMonth.minusMonths(it.toLong()) }
+    // Re-checked every minute so a screen left open over midnight on the 1st moves to the new month.
+    private val month = flow { while (true) { emit(YearMonth.now()); delay(60_000) } }.distinctUntilChanged()
 
     // Spendable money only: savings jars and FDs are set aside (they count in Net worth).
     val totalBalance = db.accounts().observeWithBalance().map { list -> list.filter { it.account.type.isEveryday }.sumOf { it.balance } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
-    private val rows = db.txns().observe(months.first().atDay(1).toEpochDay(), thisMonth.atEndOfMonth().toEpochDay(), null, null)
-    val monthly = rows.map { monthlyTotals(it, months) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), monthlyTotals(emptyList(), months))
+    private val monthRows = month.flatMapLatest { m ->
+        db.txns().observe(monthsUpTo(m).first().atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay(), null, null).map { m to it }
+    }
+    private val rows = monthRows.map { it.second }
+    val monthly = monthRows.map { (m, r) -> monthlyTotals(r, monthsUpTo(m)) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), monthlyTotals(emptyList(), monthsUpTo(YearMonth.now())))
     val activity = rows.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val recent = db.txns().observeRecent().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val changes = rows.map { spendingChanges(it, LocalDate.now()) }
+    val changes = monthRows.map { (m, r) -> spendingChanges(r, todayIn(m)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null to emptyList())
-    val forecast = combine(totalBalance, rows, db.subscriptions().observeAll()) { balance, r, recurring ->
-        forecastMonthEnd(balance, r, recurring, LocalDate.now())
+    val forecast = combine(db.accounts().observeWithBalance(), monthRows, db.subscriptions().observeAll()) { accounts, (m, r), recurring ->
+        val live = accounts.filter { it.account.type.isEveryday }
+        // Only entries paid from a live everyday account move this balance.
+        val affecting = recurring.cappedByLoans(accounts).filter { s -> live.any { it.account.id == s.accountId } }
+        forecastMonthEnd(live.sumOf { it.balance }, r, affecting, todayIn(m))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     companion object {
@@ -129,6 +145,7 @@ fun DashboardScreen(
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val now = monthly.last()
+    var hideAmounts by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
 
     Scaffold(
         topBar = { com.lowdevco.fynzo.ui.PageHeader("Fynzo") },
@@ -146,17 +163,21 @@ fun DashboardScreen(
                         Text("Download it and tap Install. Your data stays.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row {
-                            TextButton(onClick = { uriHandler.openUri(u.url) }) { Text("Download") }
+                            TextButton(onClick = {
+                                // Only https links from the release check; a bad URL must not crash the dashboard.
+                                if (u.url.startsWith("https://")) runCatching { uriHandler.openUri(u.url) }
+                            }) { Text("Download") }
                             TextButton(onClick = { scope.launch { app.settings.dismissUpdate(u.tag) } }) { Text("Not now") }
                         }
                     }
                 }
             }
-            BalancePanel(balance, now) { onOpen("accounts") }
-            SpendingPanel(activity, monthly, onOpen)
-            RecentActivity(recent) { onOpen("transactions") }
-            ComingUpCard(upcomingInputs, onOpen)
-            InsightsCard(forecast, changes)
+            androidx.compose.runtime.CompositionLocalProvider(LocalHideAmounts provides hideAmounts) {
+                BalancePanel(balance, now, accounts = { onOpen("accounts") }, onToggleHidden = { hideAmounts = !hideAmounts })
+                SpendingPanel(activity, monthly, onOpen)
+                RecentActivity(recent) { onOpen("transactions") }
+                ComingUpCard(upcomingInputs, onOpen)
+                InsightsCard(forecast, changes)
             androidx.compose.material3.Surface(
                 onClick = { onOpen("stats") },
                 modifier = Modifier.fillMaxWidth(),
@@ -172,6 +193,7 @@ fun DashboardScreen(
                     IncomeExpenseChart(monthly, selected = monthly.lastIndex, onSelect = { onOpen("stats?month=${monthly[it].month}") })
                 }
             }
+            }
         }
     }
 }
@@ -179,6 +201,7 @@ fun DashboardScreen(
 /** Grouped income/expense bars per month. Tapping a month calls [onSelect] with its index. */
 @Composable
 fun IncomeExpenseChart(data: List<MonthTotal>, selected: Int, onSelect: (Int) -> Unit, height: Dp = 160.dp) {
+    val money = amountText
     if (data.isEmpty()) return
     val colors = chartColors()
     val pick = data.getOrNull(selected)
@@ -195,7 +218,7 @@ fun IncomeExpenseChart(data: List<MonthTotal>, selected: Int, onSelect: (Int) ->
             .height(height)
             .semantics {
                 contentDescription = "Income and expenses by month. " + data.joinToString(". ") {
-                    "${it.month.format(LongMonth)}: income ${formatAmount(it.income, cur)}, expenses ${formatAmount(it.expense, cur)}"
+                    "${it.month.format(LongMonth)}: income ${money(it.income, cur)}, expenses ${money(it.expense, cur)}"
                 }
             }
             .pointerInput(data.size, onSelect) {
@@ -236,7 +259,7 @@ fun IncomeExpenseChart(data: List<MonthTotal>, selected: Int, onSelect: (Int) ->
     // The selected month's exact numbers.
     if (pick != null) {
         Text(
-            "${pick.month.format(LongMonth)}: income ${formatAmount(pick.income, appCurrency)} · expenses ${formatAmount(pick.expense, appCurrency)}",
+            "${pick.month.format(LongMonth)}: income ${money(pick.income, appCurrency)} · expenses ${money(pick.expense, appCurrency)}",
             style = MaterialTheme.typography.bodyMedium,
         )
     }
@@ -253,6 +276,7 @@ private fun LegendKey(color: Color, label: String) {
 
 @Composable
 private fun InsightsCard(forecast: Forecast?, changes: Pair<SpendChange?, List<SpendChange>>) {
+    val money = amountText
     val (total, categories) = changes
     if (forecast == null && total == null && categories.isEmpty()) return
     val cur = appCurrency
@@ -267,22 +291,22 @@ private fun InsightsCard(forecast: Forecast?, changes: Pair<SpendChange?, List<S
             Text("Insights", style = MaterialTheme.typography.titleMedium)
             forecast?.let { f ->
                 Text("Expected balance on ${f.monthEnd.format(DayMonth)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(formatAmount(f.balance, cur), style = MaterialTheme.typography.titleLarge)
+                Text(money(f.balance, cur), style = MaterialTheme.typography.titleLarge)
                 Text(
                     buildList {
-                        add("At ${formatAmount(f.dailySpend, cur)} a day like so far this month")
-                        if (f.incomeDue > 0) add("plus ${formatAmount(f.incomeDue, cur)} income due")
-                        if (f.billsDue > 0) add("minus ${formatAmount(f.billsDue, cur)} bills and EMIs due")
+                        add("At ${money(f.dailySpend, cur)} a day like so far this month")
+                        if (f.incomeDue > 0) add("plus ${money(f.incomeDue, cur)} income due")
+                        if (f.billsDue > 0) add("minus ${money(f.billsDue, cur)} bills and EMIs due")
                     }.joinToString(", ") + ".",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             total?.let {
-                Text("Spending is ${pct(it)} vs the same days last month (${formatAmount(it.now, cur)} vs ${formatAmount(it.before, cur)}).")
+                Text("Spending is ${pct(it)} vs the same days last month (${money(it.now, cur)} vs ${money(it.before, cur)}).")
             }
             categories.forEach {
-                Text("${it.name} is ${pct(it)} (${formatAmount(it.now, cur)} vs ${formatAmount(it.before, cur)}).")
+                Text("${it.name} is ${pct(it)} (${money(it.now, cur)} vs ${money(it.before, cur)}).")
             }
         }
     }
@@ -291,8 +315,9 @@ private fun InsightsCard(forecast: Forecast?, changes: Pair<SpendChange?, List<S
 /** The next week's bills, income, EMIs and other due dates, with links to the full pages. */
 @Composable
 private fun ComingUpCard(inputs: UpcomingInputs, onOpen: (String) -> Unit) {
+    val money = amountText
     val cur = appCurrency
-    val items = inputs.build({ formatAmount(it, cur) }, LocalDate.now().toEpochDay() + 7)
+    val items = inputs.build({ money(it, cur) }, LocalDate.now().toEpochDay() + 7)
     androidx.compose.material3.Surface(
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),

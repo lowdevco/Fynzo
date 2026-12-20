@@ -7,29 +7,35 @@ import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 
-@Dao
-interface AccountDao {
-    // Balance is calculated, never stored: opening + income - expense - transfers out + transfers in
-    // + money borrowed - money lent, and the reverse for repayments.
-    @Query(
-        """
+// Balance is calculated, never stored: opening + income - expense - transfers out + transfers in
+// + money borrowed - money lent, and the reverse for repayments.
+private const val BALANCE_SELECT = """
         SELECT a.*, a.openingBalance
             + COALESCE((SELECT SUM(CASE WHEN t.type = 'INCOME' THEN t.amount ELSE -t.amount END)
-                        FROM transactions t WHERE t.accountId = a.id AND t.deletedAt IS NULL), 0)
+                        FROM transactions t WHERE t.accountId = a.id AND t.deletedAt IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM accounts x WHERE x.id = t.toAccountId AND x.deletedAt IS NOT NULL)), 0)
             + COALESCE((SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.toAccountId = a.id AND t.type = 'TRANSFER' AND t.deletedAt IS NULL), 0)
+                        WHERE t.toAccountId = a.id AND t.type = 'TRANSFER' AND t.deletedAt IS NULL
+                          AND EXISTS (SELECT 1 FROM accounts x WHERE x.id = t.accountId AND x.deletedAt IS NULL)), 0)
             + COALESCE((SELECT SUM(CASE WHEN d.direction = 'BORROWED' THEN d.amount ELSE -d.amount END)
                         FROM debts d WHERE d.accountId = a.id AND d.deletedAt IS NULL), 0)
             + COALESCE((SELECT SUM(CASE WHEN d.direction = 'LENT' THEN p.amount ELSE -p.amount END)
                         FROM debt_payments p JOIN debts d ON d.id = p.debtId
                         WHERE p.accountId = a.id AND p.deletedAt IS NULL AND d.deletedAt IS NULL), 0)
             AS balance
-        FROM accounts a
-        WHERE a.deletedAt IS NULL
-        ORDER BY a.createdAt
-        """
-    )
+        FROM accounts a"""
+
+@Dao
+interface AccountDao {
+    @Query("$BALANCE_SELECT WHERE a.deletedAt IS NULL ORDER BY a.createdAt")
     fun observeWithBalance(): Flow<List<AccountWithBalance>>
+
+    /** Live balance of an active account, or null if it is missing or deleted. */
+    @Query("SELECT balance FROM ($BALANCE_SELECT WHERE a.id = :id AND a.deletedAt IS NULL)")
+    suspend fun balanceOf(id: String): Long?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM accounts WHERE id = :id)")
+    suspend fun exists(id: String): Boolean
 
     @Upsert
     suspend fun upsert(account: Account)
@@ -49,6 +55,8 @@ interface AccountDao {
     /** New FD: paid from [from] (a transfer on the start date) or, without one, money from outside Fynzo. */
     @Transaction
     suspend fun createFd(fd: Account, amount: Long, from: String?) {
+        // exists(): a second tap on Save must not fund the same FD twice.
+        if (amount <= 0 || from == fd.id || exists(fd.id) || (from != null && balanceOf(from) == null)) return
         upsert(fd.copy(openingBalance = if (from == null) amount else 0))
         if (from != null) {
             upsertTxn(Txn(accountId = from, toAccountId = fd.id, amount = amount, type = TxnType.TRANSFER, date = fd.startDate ?: LocalDate.now().toEpochDay(), note = "New FD"))
@@ -56,11 +64,14 @@ interface AccountDao {
     }
 
     /**
-     * Closes an FD holding [balance]: what the bank paid above it is interest (income), less is an
+     * Closes an FD at its live balance: what the bank paid above it is interest (income), less is an
      * early-closure penalty (expense). Then all of [received] moves to [to], leaving the FD at zero.
+     * Does nothing if the FD is already closed (e.g. a double tap) or either account is gone.
      */
     @Transaction
-    suspend fun closeFd(fdId: String, balance: Long, received: Long, to: String, date: Long) {
+    suspend fun closeFd(fdId: String, received: Long, to: String, date: Long) {
+        val balance = balanceOf(fdId) ?: return
+        if (fdId == to || balance <= 0 || received <= 0 || balanceOf(to) == null) return
         val diff = received - balance
         if (diff != 0L) {
             upsertTxn(
@@ -74,7 +85,17 @@ interface AccountDao {
         upsertTxn(Txn(accountId = fdId, toAccountId = to, amount = received, type = TxnType.TRANSFER, date = date, note = "FD closed"))
     }
 
-    @Query("UPDATE subscriptions SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
+    /** Transfer out of a jar or FD, only if it holds that much right now. */
+    @Transaction
+    suspend fun withdraw(txn: Txn) {
+        val balance = balanceOf(txn.accountId) ?: return
+        val to = txn.toAccountId ?: return
+        if (to == txn.accountId || txn.amount !in 1..balance || balanceOf(to) == null) return
+        upsertTxn(txn)
+    }
+
+    // Auto-add pauses: with no account it would only burn payments, and an EMI without its loan would become spending.
+    @Query("UPDATE subscriptions SET accountId = NULL, autoAdd = 0, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
     suspend fun clearSubscriptionAccount(id: String, time: Long)
 
     @Query("UPDATE debts SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
@@ -83,7 +104,7 @@ interface AccountDao {
     @Query("UPDATE debt_payments SET accountId = NULL, updatedAt = :time WHERE accountId = :id AND deletedAt IS NULL")
     suspend fun clearDebtPaymentAccount(id: String, time: Long)
 
-    @Query("UPDATE subscriptions SET loanAccountId = NULL, updatedAt = :time WHERE loanAccountId = :id AND deletedAt IS NULL")
+    @Query("UPDATE subscriptions SET loanAccountId = NULL, autoAdd = 0, updatedAt = :time WHERE loanAccountId = :id AND deletedAt IS NULL")
     suspend fun clearSubscriptionLoan(id: String, time: Long)
 
     @Query("UPDATE accounts SET securedByFdId = NULL, fdLimitPercent = NULL, updatedAt = :time WHERE securedByFdId = :id AND deletedAt IS NULL")
@@ -114,17 +135,21 @@ interface CategoryDao {
     @Query("UPDATE categories SET deletedAt = :time, updatedAt = :time WHERE id = :id")
     suspend fun softDelete(id: String, time: Long)
 
-    @Query("UPDATE transactions SET categoryId = NULL, updatedAt = :time WHERE categoryId = :id")
+    @Query("UPDATE transactions SET categoryId = NULL, updatedAt = :time WHERE categoryId = :id AND deletedAt IS NULL")
     suspend fun uncategorise(id: String, time: Long)
 
     @Query("UPDATE budgets SET deletedAt = :time, updatedAt = :time WHERE categoryId = :id AND deletedAt IS NULL")
     suspend fun softDeleteBudgets(id: String, time: Long)
 
-    /** Deletes the category; its transactions become uncategorised, its budgets are removed. */
+    @Query("UPDATE subscriptions SET categoryId = NULL, updatedAt = :time WHERE categoryId = :id AND deletedAt IS NULL")
+    suspend fun uncategoriseRecurring(id: String, time: Long)
+
+    /** Deletes the category; its transactions and recurring entries become uncategorised, its budgets are removed. */
     @Transaction
     suspend fun delete(id: String) {
         val time = now()
         uncategorise(id, time)
+        uncategoriseRecurring(id, time)
         softDeleteBudgets(id, time)
         softDelete(id, time)
     }
@@ -190,6 +215,7 @@ interface BudgetDao {
         SELECT b.*, c.name AS categoryName, c.color AS categoryColor,
             COALESCE((SELECT SUM(t.amount) FROM transactions t
                       WHERE t.categoryId = b.categoryId AND t.type = 'EXPENSE' AND t.deletedAt IS NULL
+                        AND EXISTS (SELECT 1 FROM accounts x WHERE x.id = t.accountId AND x.deletedAt IS NULL)
                         AND t.date BETWEEN :fromDay AND :toDay), 0) AS spent
         FROM budgets b
         JOIN categories c ON c.id = b.categoryId AND c.deletedAt IS NULL
@@ -199,7 +225,7 @@ interface BudgetDao {
     )
     fun observe(month: String, fromDay: Long, toDay: Long): Flow<List<BudgetRow>>
 
-    @Query("SELECT * FROM budgets WHERE month = :month AND deletedAt IS NULL")
+    @Query("SELECT b.* FROM budgets b JOIN categories c ON c.id = b.categoryId AND c.deletedAt IS NULL WHERE b.month = :month AND b.deletedAt IS NULL")
     suspend fun forMonth(month: String): List<Budget>
 
     @Query("SELECT * FROM budgets WHERE categoryId = :categoryId AND month = :month")
@@ -251,6 +277,47 @@ interface SubscriptionDao {
     @Upsert
     suspend fun upsert(subscription: Subscription)
 
+    @Query("SELECT * FROM accounts WHERE id = :id AND type = 'LOAN' AND deletedAt IS NULL")
+    suspend fun activeLoan(id: String): Account?
+
+    @Query("SELECT * FROM subscriptions WHERE id = :id")
+    suspend fun currentEntry(id: String): Subscription?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE loanAccountId = :loan AND id != :id AND deletedAt IS NULL)")
+    suspend fun alreadyLinked(loan: String, id: String): Boolean
+
+    @Upsert
+    suspend fun saveLoan(account: Account)
+
+    /** Already-paid EMIs include transfers in the ledger. Only the difference predates tracking. */
+    @Transaction
+    suspend fun saveEntry(entry: Subscription, previous: Subscription?): String? {
+        if (currentEntry(entry.id) != previous) return "Entry changed. Reopen it to see the latest payments."
+        if (entry.type == TxnType.TRANSFER || entry.amount <= 0) return "Enter an amount above zero."
+        val time = now()
+        val id = entry.loanAccountId
+        if (id != null) {
+            val loan = activeLoan(id) ?: return "This loan is no longer available."
+            if (alreadyLinked(id, entry.id)) return "This loan already has an EMI. Edit that entry instead."
+            val total = entry.contractTotal() ?: return "Check the total repayment and term."
+            val progress = emiProgress(entry) ?: return "Enter the number of EMIs."
+            if (progress.left !in 0..entry.totalPayments!! || entry.type != TxnType.EXPENSE ||
+                (loan.loanTotal != null && loan.loanTotal != total) ||
+                (loan.loanMonths != null && loan.loanMonths != entry.totalPayments))
+                return "The repayment total or term changed. Reopen the loan."
+            if (progress.left > 0 && (entry.accountId == id || entry.accountId?.let { activeAccountType(it) }?.isEveryday != true))
+                return "Choose a payment account."
+            // Everything already in the loan's ledger (payments in, charges out), not just transfers.
+            val recorded = (balanceOf(id) ?: 0) - loan.openingBalance
+            if (recorded > total - progress.outstanding)
+                return "EMIs paid must include payments already recorded in Transactions."
+            // Balance = opening + recorded = -outstanding. Never debit the bank for history.
+            saveLoan(loan.copy(loanTotal = total, openingBalance = -progress.outstanding - recorded, updatedAt = time))
+        }
+        upsert(entry.copy(updatedAt = time))
+        return null
+    }
+
     @Upsert
     suspend fun upsertTxn(txn: Txn)
 
@@ -259,6 +326,12 @@ interface SubscriptionDao {
 
     @Query("SELECT id FROM accounts WHERE id = :id AND deletedAt IS NULL")
     suspend fun activeAccountId(id: String): String?
+
+    @Query("SELECT type FROM accounts WHERE id = :id AND deletedAt IS NULL")
+    suspend fun activeAccountType(id: String): AccountType?
+
+    @Query("SELECT balance FROM ($BALANCE_SELECT WHERE a.id = :id AND a.deletedAt IS NULL)")
+    suspend fun balanceOf(id: String): Long?
 
     @Query("UPDATE subscriptions SET deletedAt = :time, updatedAt = :time WHERE id = :id")
     suspend fun softDelete(id: String, time: Long = now())
@@ -271,11 +344,17 @@ interface SubscriptionDao {
      */
     @Transaction
     suspend fun pay(subscription: Subscription, date: Long): Subscription {
+        val latest = currentEntry(subscription.id) ?: return subscription
+        if (latest != subscription || latest.deletedAt != null) return latest
         if (subscription.remaining != null && subscription.remaining <= 0) return subscription
         val account = subscription.accountId?.let { activeAccountId(it) }
         val loan = subscription.loanAccountId?.takeIf { subscription.type == TxnType.EXPENSE }?.let { activeAccountId(it) }
+        if (subscription.loanAccountId != null && (account == null || loan == null || account == loan)) return subscription
         if (account != null && loan != null) {
-            upsertTxn(Txn(accountId = account, toAccountId = loan, amount = subscription.dueAmount(),
+            // Prepaid or paid off: pay only what is still owed, and nothing once it is cleared.
+            val owed = -(balanceOf(loan) ?: 0)
+            if (owed <= 0) return subscription
+            upsertTxn(Txn(accountId = account, toAccountId = loan, amount = minOf(subscription.dueAmount(), owed),
                 type = TxnType.TRANSFER, date = date, note = subscription.name))
         } else if (account != null) {
             val fallback = if (subscription.type == TxnType.INCOME) SALARY_CATEGORY_ID else BILLS_CATEGORY_ID
@@ -305,7 +384,15 @@ interface SubscriptionDao {
     suspend fun runAutoAdd(today: Long) {
         for (s in autoAddDue(today)) {
             var current = s
-            while (current.nextDueDate <= today && (current.remaining ?: 1) > 0) current = pay(current, current.nextDueDate)
+            var steps = 0
+            // The account may have been deleted on another phone: don't burn payments without recording them.
+            if (s.accountId?.let { activeAccountId(it) } == null) continue
+            // Cap: a due date decades in the past would otherwise back-fill thousands of weekly entries.
+            while (current.nextDueDate <= today && (current.remaining ?: 1) > 0 && steps++ < 520) {
+                val next = pay(current, current.nextDueDate)
+                if (next.nextDueDate <= current.nextDueDate) break
+                current = next
+            }
         }
     }
 }
@@ -313,7 +400,7 @@ interface SubscriptionDao {
 /** Single-currency app for now: switching the currency relabels every account too. */
 @Dao
 interface CurrencyDao {
-    @Query("UPDATE accounts SET currency = :code, updatedAt = :time WHERE currency != :code")
+    @Query("UPDATE accounts SET currency = :code, updatedAt = :time WHERE currency != :code AND deletedAt IS NULL")
     suspend fun relabelAccounts(code: String, time: Long = now())
 }
 
@@ -344,6 +431,21 @@ interface DebtDao {
 
     @Upsert
     suspend fun upsertPayment(payment: DebtPayment)
+
+    @Query(
+        """SELECT d.amount - COALESCE((SELECT SUM(p.amount) FROM debt_payments p WHERE p.debtId = d.id AND p.deletedAt IS NULL), 0)
+           FROM debts d WHERE d.id = :id AND d.deletedAt IS NULL"""
+    )
+    suspend fun leftOn(id: String): Long?
+
+    /** Adds a repayment only if the debt is live and it doesn't repay more than is left (e.g. a double tap). */
+    @Transaction
+    suspend fun repay(payment: DebtPayment): Boolean {
+        val left = leftOn(payment.debtId) ?: return false
+        if (payment.amount !in 1..left) return false
+        upsertPayment(payment)
+        return true
+    }
 
     @Query("UPDATE debt_payments SET deletedAt = :time, updatedAt = :time WHERE id = :id")
     suspend fun softDeletePayment(id: String, time: Long = now())

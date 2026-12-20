@@ -91,7 +91,7 @@ class DebtsViewModel(private val db: FynzoDatabase) : ViewModel() {
     fun save(debt: Debt) = viewModelScope.launch { db.debts().upsert(debt.copy(updatedAt = now())) }
     fun delete(id: String) = viewModelScope.launch { db.debts().delete(id) }
     fun repay(debt: Debt, amount: Long, accountId: String? = debt.accountId) = viewModelScope.launch {
-        db.debts().upsertPayment(DebtPayment(debtId = debt.id, amount = amount, date = LocalDate.now().toEpochDay(), accountId = accountId))
+        db.debts().repay(DebtPayment(debtId = debt.id, amount = amount, date = LocalDate.now().toEpochDay(), accountId = accountId))
     }
     fun deletePayment(id: String) = viewModelScope.launch { db.debts().softDeletePayment(id) }
 
@@ -198,7 +198,9 @@ fun DebtsScreen(onBack: () -> Unit, vm: DebtsViewModel = viewModel(factory = Deb
         }
     }
 
-    viewing?.let { row ->
+    viewing?.let { stale ->
+        // Read the live row so a sync or an earlier repayment can't leave "Settle in full" with an old amount.
+        val row = debts.find { it.debt.id == stale.debt.id } ?: stale
         val d = row.debt
         val lent = d.direction == DebtDirection.LENT
         val cur = appCurrency
@@ -224,7 +226,7 @@ fun DebtsScreen(onBack: () -> Unit, vm: DebtsViewModel = viewModel(factory = Deb
             onEdit = { viewing = null; openDialog(d) },
             onDelete = { viewing = null; deletingDebt = d },
             extraActionLabel = if (row.left > 0) "Settle in full" else null,
-            onExtraAction = if (row.left > 0) ({ vm.repay(d, row.left); viewing = null }) else null,
+            onExtraAction = if (row.left > 0) ({ vm.repay(d, row.left); viewing = null; vm.openDebt.value = null }) else null,
         )
     }
 
@@ -301,7 +303,7 @@ private fun DebtDialog(
     com.lowdevco.fynzo.ui.FynzoFormDialog(
         title = if (isNew) "Lend or borrow" else person,
         confirmLabel = "Save",
-        confirmEnabled = person.isNotBlank() && amount != null,
+        confirmEnabled = person.isNotBlank() && amount != null && amount >= (row?.repaid ?: 0L),
         onDismiss = onDismiss,
         onConfirm = {
             onSave(debt.copy(direction = direction, person = person.trim(), amount = amount!!, date = date, dueDate = dueDate, accountId = accountId, note = note.trim()))
@@ -314,7 +316,7 @@ private fun DebtDialog(
         OutlinedTextField(
             amountText, { amountText = it },
             label = { Text("Amount") },
-            isError = amountText.isNotBlank() && amount == null,
+            isError = amountText.isNotBlank() && (amount == null || amount < (row?.repaid ?: 0L)),
             singleLine = true,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -356,9 +358,9 @@ private fun DebtDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                     )
-                    FilledTonalButton(enabled = repay != null, onClick = { onRepay(repay!!, accountId); repayText = "" }) { Text("Add") }
+                    FilledTonalButton(enabled = repay != null, onClick = com.lowdevco.fynzo.ui.rememberOnce { onRepay(repay!!, accountId); repayText = "" }) { Text("Add") }
                 }
-                OutlinedButton(onClick = { onRepay(left, accountId) }, modifier = Modifier.fillMaxWidth()) { Text("Settle in full (${formatAmount(left, cur)})") }
+                OutlinedButton(onClick = com.lowdevco.fynzo.ui.rememberOnce { onRepay(left, accountId) }, modifier = Modifier.fillMaxWidth()) { Text("Settle in full (${formatAmount(left, cur)})") }
             }
         }
     }

@@ -43,9 +43,19 @@ private fun Money(text: String, maxSize: Int, modifier: Modifier = Modifier, col
         autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = maxSize.sp, stepSize = 1.sp))
 }
 
+/** The balance eye toggle: hides every amount on the dashboard, not just the balance. */
+internal val LocalHideAmounts = androidx.compose.runtime.compositionLocalOf { false }
+
+/** formatAmount, masked while [LocalHideAmounts] is on. Usable inside non-composable lambdas. */
+internal val amountText: (Long, String) -> String
+    @Composable get() {
+        val hide = LocalHideAmounts.current
+        return { v, c -> if (hide) "••••••" else formatAmount(v, c) }
+    }
+
 @Composable
-internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit) {
-    var hidden by rememberSaveable { mutableStateOf(false) }
+internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit, onToggleHidden: () -> Unit) {
+    val hidden = LocalHideAmounts.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val green = MaterialTheme.colorScheme.primary
     val currency = appCurrency
@@ -70,7 +80,7 @@ internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit
             Text("Total balance", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Money(display(balance), 32, Modifier.weight(1f, fill = false))
-                IconButton(onClick = { hidden = !hidden }) {
+                IconButton(onClick = onToggleHidden) {
                     Icon(painterResource(R.drawable.ic_eye), if (hidden) "Show balance" else "Hide balance", Modifier.size(21.dp))
                     if (hidden) Canvas(Modifier.size(20.dp)) {
                         drawLine(green, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx())
@@ -101,6 +111,7 @@ private val dateLabel = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
 @Composable
 internal fun SpendingPanel(rows: List<TxnRow>, months: List<MonthTotal>, open: (String) -> Unit) {
+    val money = amountText
     var selected by rememberSaveable { mutableIntStateOf(months.lastIndex) }
     var expanded by remember { mutableStateOf(false) }
     val month = months[selected].month
@@ -150,7 +161,7 @@ internal fun SpendingPanel(rows: List<TxnRow>, months: List<MonthTotal>, open: (
                             angle += sweep
                         }
                     }
-                    Money(formatAmount(total, appCurrency), 17, Modifier.fillMaxWidth(.64f)
+                    Money(money(total, appCurrency), 17, Modifier.fillMaxWidth(.64f)
                         .wrapContentWidth(Alignment.CenterHorizontally))
                 }
                 Column(Modifier.weight(1.1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -175,6 +186,7 @@ internal fun SpendingPanel(rows: List<TxnRow>, months: List<MonthTotal>, open: (
 
 @Composable
 internal fun RecentActivity(rows: List<TxnRow>, viewAll: () -> Unit) {
+    val money = amountText
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -202,7 +214,7 @@ internal fun RecentActivity(rows: List<TxnRow>, viewAll: () -> Unit) {
                         color = colors.onSurfaceVariant)
                 }
                 val sign = if (transfer) "" else if (income) "+" else "−"
-                Money(sign + formatAmount(txn.amount, row.currency), 15, Modifier.widthIn(max = 132.dp),
+                Money(sign + money(txn.amount, row.currency), 15, Modifier.widthIn(max = 132.dp),
                     if (income) colors.primary else colors.onSurface)
             }
         }

@@ -17,7 +17,9 @@ import com.lowdevco.fynzo.data.BackupException
 import com.lowdevco.fynzo.data.exportBackup
 import com.lowdevco.fynzo.data.mergeSnapshot
 import com.lowdevco.fynzo.data.now
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -35,7 +37,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private suspend fun sync(): Result {
         val app = applicationContext as FynzoApp
         val settings = app.settings
-        if (settings.profile.first() == null || !settings.syncOn.first()) return Result.success()
+        val email = settings.profile.first()?.email
+        if (email == null || !settings.syncOn.first()) return Result.success()
+        suspend fun status(text: String) = settings.setSyncStatus(text, email)
         return try {
             val token = GoogleAuth.tokenSilently(app) ?: throw SignInNeeded()
             val drive = Drive(token)
@@ -53,25 +57,35 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val snapshot = exportBackup(app.db)
             if (files != drive.findFiles() || (id != null && drive.revision(id) != revision)) throw DriveConflict()
             if (!settings.syncOn.first()) return Result.success()
-            drive.upload(id, snapshot, revision)
-            settings.synced(now())
+            // Once uploading, finish and clear forcePush together: a cancel in between would leave
+            // forcePush set and the next sync would overwrite other phones' changes.
+            withContext(NonCancellable) {
+                drive.upload(id, snapshot, revision)
+                settings.synced(now(), email)
+            }
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SignInNeeded) {
-            settings.setSyncStatus("Sign in again to keep syncing.")
+            status("Sign in again to keep syncing.")
             Result.success()
         } catch (e: BackupException) {
-            settings.setSyncStatus(e.message)
+            status(e.message ?: "Sync stopped.")
             Result.success()
         } catch (e: DriveConflict) {
-            settings.setSyncStatus("Drive changed during sync. Will retry.")
+            status("Drive changed during sync. Will retry.")
             Result.retry()
+        } catch (e: DriveRejected) {
+            // A permanent refusal (e.g. 403 forbidden): retrying with backoff would never succeed.
+            status("Google Drive refused the sync (error ${e.code}). It will try again on the next change.")
+            Result.success()
         } catch (e: IOException) {
             // Network dropped or Google hiccuped: try again later with backoff.
-            settings.setSyncStatus("Couldn't reach Google Drive. Will retry.")
+            status("Couldn't reach Google Drive. Will retry.")
             Result.retry()
         } catch (e: Exception) {
             // Google Play services errors (e.g. sign-in revoked) arrive wrapped here.
-            settings.setSyncStatus("Sync stopped: ${e.cause?.message ?: e.message}")
+            status("Sync stopped: ${e.cause?.message ?: e.message}")
             Result.success()
         }
     }

@@ -40,7 +40,7 @@ fun spendingByCategory(rows: List<TxnRow>, month: YearMonth, top: Int = 5): List
 
 /** A category whose spending changed a lot compared with the same days last month. */
 data class SpendChange(val name: String, val now: Long, val before: Long) {
-    val percent get() = ((now - before) * 100 / before).toInt()
+    val percent get() = ((now - before) * 100.0 / before).toInt() // Double: no Long overflow, toInt saturates
 }
 
 /**
@@ -92,7 +92,8 @@ fun forecastMonthEnd(balance: Long, rows: List<TxnRow>, recurring: List<Subscrip
         var due = s.nextDueDate
         var left = s.remaining ?: Int.MAX_VALUE
         while (due <= end.toEpochDay() && left > 0) {
-            if (due > today.toEpochDay()) if (s.type == TxnType.INCOME) income += s.dueAmount(left) else bills += s.dueAmount(left)
+            // Overdue and due-today entries are still unpaid (paying moves nextDueDate), so they count too.
+            if (s.type == TxnType.INCOME) income += s.dueAmount(left) else bills += s.dueAmount(left)
             due = nextDue(due, s.cycle, s.scheduleDay())
             left--
         }

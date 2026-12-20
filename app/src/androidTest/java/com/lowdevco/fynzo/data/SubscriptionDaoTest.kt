@@ -23,6 +23,40 @@ class SubscriptionDaoTest {
 
     @After fun close() = db.close()
 
+    @Test fun historicalPaymentsAndNewTransfersAreCountedOnce() = runBlocking {
+        val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 500_000)
+        val loan = Account(name = "Loan", type = AccountType.LOAN, openingBalance = -240_007, loanTotal = 240_007)
+        db.accounts().upsert(bank)
+        db.accounts().upsert(loan)
+        val dao = db.subscriptions()
+        val entry = Subscription(name = "Bike", amount = 10_000, finalExtra = 7, cycle = Cycle.MONTHLY,
+            nextDueDate = 21000, accountId = bank.id, remaining = 22, totalPayments = 24, loanAccountId = loan.id)
+        suspend fun checkBalances(cash: Long, owed: Long) {
+            val rows = db.accounts().observeWithBalance().first()
+            assertEquals(cash, rows.single { it.account.id == bank.id }.balance)
+            assertEquals(-owed, rows.single { it.account.id == loan.id }.balance)
+            assertEquals(owed, emiProgress(dao.observeAll().first().single())?.outstanding)
+        }
+        assertEquals(null, dao.saveEntry(entry, null))
+        checkBalances(500_000, 220_007)
+        assertEquals(true, dao.saveEntry(entry.copy(id = "duplicate"), null) != null)
+        val saved = dao.observeAll().first().single()
+        val third = dao.pay(saved, 21000)
+        dao.pay(saved, 21000)
+        checkBalances(490_000, 210_007)
+        assertEquals(true, dao.saveEntry(saved, saved) != null)
+        assertEquals(null, dao.saveEntry(third, third))
+        checkBalances(490_000, 210_007)
+        val current = dao.observeAll().first().single()
+        assertEquals(null, dao.saveEntry(current.copy(remaining = 20, autoAdd = true), current))
+        checkBalances(490_000, 200_007)
+        restoreBackup(db, exportBackup(db))
+        checkBalances(490_000, 200_007)
+        dao.runAutoAdd(22000)
+        checkBalances(289_993, 0)
+        assertEquals(21, db.txns().observe(0, 99999, null, null).first().size)
+    }
+
     @Test fun finalPaymentAndAnchorSurviveRestore() = runBlocking {
         val bank = Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 100)
         db.accounts().upsert(bank)

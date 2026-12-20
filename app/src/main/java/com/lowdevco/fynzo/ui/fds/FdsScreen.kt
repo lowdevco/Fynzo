@@ -77,10 +77,11 @@ class FdsViewModel(private val db: FynzoDatabase) : ViewModel() {
     fun save(fd: Account) = viewModelScope.launch { db.accounts().upsert(fd.copy(updatedAt = now())) }
     fun delete(id: String) = viewModelScope.launch { db.accounts().delete(id) }
     fun move(from: Account, to: Account, amount: Long) = viewModelScope.launch {
-        db.txns().upsert(Txn(accountId = from.id, toAccountId = to.id, amount = amount, type = TxnType.TRANSFER, date = today()))
+        val txn = Txn(accountId = from.id, toAccountId = to.id, amount = amount, type = TxnType.TRANSFER, date = today())
+        if (from.type == AccountType.FD) db.accounts().withdraw(txn) else db.txns().upsert(txn)
     }
     fun close(fd: AccountWithBalance, received: Long, to: Account) = viewModelScope.launch {
-        db.accounts().closeFd(fd.account.id, fd.balance, received, to.id, today())
+        db.accounts().closeFd(fd.account.id, received, to.id, today())
     }
 
     companion object {
@@ -101,6 +102,8 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
     val flows by vm.flows.collectAsStateWithLifecycle()
     val fds = all.filter { it.account.type == AccountType.FD }
     val everyday = all.filter { it.account.type.isEveryday }.map { it.account }
+    // Saving from a credit card would be borrowing; it can't fund an FD.
+    val funding = everyday.filter { it.type != AccountType.CREDIT }
     var viewing by remember { mutableStateOf<AccountWithBalance?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
     var deletingFd by remember { mutableStateOf<Account?>(null) }
@@ -203,7 +206,7 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
         FdDialog(
             fd = fd,
             isNew = fds.none { it.account.id == fd.id },
-            accounts = everyday,
+            accounts = funding,
             onDismiss = { editing = null },
             onCreate = { newFd, amount, from -> vm.create(newFd, amount, from); editing = null },
             onSave = { vm.save(it); editing = null },
@@ -213,7 +216,7 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
 
     when (val a = action) {
         is AddMoney -> MoveMoneyDialog(
-            title = "Add to ${a.fd.account.name}", target = a.fd.account, into = true, accounts = everyday,
+            title = "Add to ${a.fd.account.name}", target = a.fd.account, into = true, accounts = funding,
             onDismiss = { action = null }, onMove = { amount, acc -> vm.move(acc, a.fd.account, amount); action = null },
         )
         is Withdraw -> MoveMoneyDialog(
@@ -254,6 +257,8 @@ private fun FdDialog(
     val amount = parseAmount(amountText, cur)?.takeIf { it > 0 }
     val rate = if (rateText.isBlank()) null else parseRate(rateText)
     val datesOk = maturity == null || maturity!! > start
+    // Interest grows from the funding transfer's date, so its start date is that transfer's; edit it in Transactions.
+    val fundedByTransfer = !isNew && fd.openingBalance == 0L
     val valid = name.isNotBlank() && (rateText.isBlank() || rate != null) && datesOk && (!isNew || amount != null)
 
     com.lowdevco.fynzo.ui.FynzoFormDialog(
@@ -262,7 +267,7 @@ private fun FdDialog(
         confirmEnabled = valid,
         onDismiss = onDismiss,
         onConfirm = {
-            val updated = fd.copy(name = name.trim(), interestRate = rate, startDate = start, maturityDate = maturity)
+            val updated = fd.copy(name = name.trim(), interestRate = rate, startDate = if (fundedByTransfer) fd.startDate else start, maturityDate = maturity)
             if (isNew) onCreate(updated, amount!!, from) else onSave(updated)
         },
         onDelete = if (!isNew) ({ confirmDelete = true }) else null,
@@ -296,7 +301,9 @@ private fun FdDialog(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
         )
-        DateField("Start", start, { if (it != null) start = it })
+        if (fundedByTransfer) Text("Starts ${LocalDate.ofEpochDay(start).format(DayFormat)}. To change it, edit the \"New FD\" transfer in Transactions.",
+            style = MaterialTheme.typography.bodySmall)
+        else DateField("Start", start, { if (it != null) start = it })
         DateField("Maturity", maturity, { maturity = it }, allowClear = true)
         if (!datesOk) Text("Maturity must be after the start date.", color = MaterialTheme.colorScheme.error)
     }

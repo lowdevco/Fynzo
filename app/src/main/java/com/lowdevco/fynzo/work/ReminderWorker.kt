@@ -65,15 +65,19 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val app = applicationContext as FynzoApp
         app.db.subscriptions().runAutoAdd(today)
         val lines = reminderLines(
-            app.db.subscriptions().dueBetween(today, today + 1),
+            // From day 0: a missed day (phone off, Doze) must not drop overdue items.
+            app.db.subscriptions().dueBetween(0, today + 1),
             app.db.accounts().observeWithBalance().first(),
-            app.db.debts().dueBetween(today, today + 1),
+            app.db.debts().dueBetween(0, today + 1),
             today,
             app.settings.currency.first(),
         )
-        if (lines.isEmpty()) return Result.success()
-        val text = lines.joinToString("\n")
         val manager = NotificationManagerCompat.from(applicationContext)
+        if (lines.isEmpty()) {
+            manager.cancel(NOTIFICATION_ID) // everything was paid: drop yesterday's reminder
+            return Result.success()
+        }
+        val text = lines.joinToString("\n")
         if (!manager.areNotificationsEnabled()) return Result.success()
 
         val open = PendingIntent.getActivity(
@@ -105,10 +109,12 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             // First run at the next 9 AM, then daily; Android may shift it a little to save battery.
             val now = LocalDateTime.now()
             val nine = now.toLocalDate().atTime(9, 0).let { if (it.isAfter(now)) it else it.plusDays(1) }
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "bill_reminders",
-                // UPDATE moves installs that were scheduled at a random time onto the 9 AM slot.
-                ExistingPeriodicWorkPolicy.UPDATE,
+            val work = WorkManager.getInstance(context)
+            // The old name was rescheduled on every launch (pushing runs a day out); the 9 AM one is set once.
+            work.cancelUniqueWork("bill_reminders")
+            work.enqueueUniquePeriodicWork(
+                "bill_reminders_9am",
+                ExistingPeriodicWorkPolicy.KEEP,
                 PeriodicWorkRequestBuilder<ReminderWorker>(1, TimeUnit.DAYS)
                     .setInitialDelay(Duration.between(now, nine))
                     .build(),

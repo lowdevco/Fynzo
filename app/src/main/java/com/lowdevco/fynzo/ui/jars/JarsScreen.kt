@@ -68,7 +68,8 @@ class JarsViewModel(private val db: FynzoDatabase) : ViewModel() {
 
     /** A transfer between a jar and an everyday account, dated today. */
     fun move(from: Account, to: Account, amount: Long) = viewModelScope.launch {
-        db.txns().upsert(Txn(accountId = from.id, toAccountId = to.id, amount = amount, type = TxnType.TRANSFER, date = LocalDate.now().toEpochDay()))
+        val txn = Txn(accountId = from.id, toAccountId = to.id, amount = amount, type = TxnType.TRANSFER, date = LocalDate.now().toEpochDay())
+        if (from.type == AccountType.GOAL) db.accounts().withdraw(txn) else db.txns().upsert(txn)
     }
 
     companion object {
@@ -115,7 +116,7 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
             title = jar.name,
             heroValue = formatAmount(saved, cur),
             heroSubtitle = target?.takeIf { it > 0 }?.let { t ->
-                val pct = (saved * 100 / t).coerceIn(0, 100)
+                val pct = (saved * 100.0 / t).toInt().coerceIn(0, 100)
                 "$pct% of ${formatAmount(t, cur)}"
             } ?: "Savings jar",
             heroColor = MaterialTheme.colorScheme.primary,
@@ -139,7 +140,7 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
     deletingJar?.let { jar ->
         com.lowdevco.fynzo.ui.FynzoDeleteDialog(
             title = "Delete ${jar.name}?",
-            message = "Money you moved into this jar goes back to the accounts it came from.",
+            message = "Transfers in and out are deleted, so money moved in goes back to its accounts and money taken out is undone there. Its starting amount leaves Net worth.",
             onDismiss = { deletingJar = null },
             onConfirm = { vm.delete(jar.id); deletingJar = null },
         )
@@ -161,7 +162,7 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
             title = if (m is AddTo) "Add to ${jar.name}" else "Take out of ${jar.name}",
             target = jar,
             into = m is AddTo,
-            accounts = everyday,
+            accounts = if (m is AddTo) everyday.filter { it.type != AccountType.CREDIT } else everyday, // no saving on credit
             max = if (m is TakeOut) m.jar.balance else null,
             onDismiss = { moving = null },
             onMove = { amount, account ->
@@ -189,7 +190,7 @@ private fun JarCard(row: AccountWithBalance, onEdit: () -> Unit, onAdd: () -> Un
                 Text(formatAmount(saved, cur), style = MaterialTheme.typography.titleMedium)
             }
             if (target != null && target > 0) {
-                val percent = (saved * 100 / target).coerceIn(0, 100)
+                val percent = (saved * 100.0 / target).toInt().coerceIn(0, 100)
                 LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
                 Text(
                     buildString {
@@ -256,7 +257,7 @@ private fun JarDialog(jar: Account, isNew: Boolean, onDismiss: () -> Unit, onSav
     if (confirmDelete) {
         com.lowdevco.fynzo.ui.FynzoDeleteDialog(
             title = "Delete ${jar.name}?",
-            message = "Money you moved into this jar goes back to the accounts it came from.",
+            message = "Transfers in and out are deleted, so money moved in goes back to its accounts and money taken out is undone there. Its starting amount leaves Net worth.",
             onDismiss = { confirmDelete = false },
             onConfirm = onDelete,
         )

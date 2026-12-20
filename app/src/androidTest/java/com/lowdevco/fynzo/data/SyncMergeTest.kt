@@ -32,6 +32,28 @@ class SyncMergeTest {
     private suspend fun notes(db: FynzoDatabase) = db.txns().observe(0, 99999, null, null).first().map { it.txn.note }.sorted()
     private suspend fun balances(db: FynzoDatabase) = db.accounts().observeWithBalance().first().associate { it.account.name to it.balance }
 
+    @Test fun sameTimestampEditsConverge() = runBlocking {
+        phoneA.accounts().upsert(Account(id = "bank", name = "Bank A", type = AccountType.SAVINGS, openingBalance = 0, updatedAt = 7))
+        phoneB.accounts().upsert(Account(id = "bank", name = "Bank B", type = AccountType.SAVINGS, openingBalance = 0, updatedAt = 7))
+        val a = exportBackup(phoneA)
+        val b = exportBackup(phoneB)
+        mergeSnapshot(phoneA, b)
+        mergeSnapshot(phoneB, a)
+        assertEquals(balances(phoneA).keys, balances(phoneB).keys)
+    }
+
+    @Test fun olderPhoneEditKeepsNewerColumns() = runBlocking {
+        phoneA.accounts().upsert(Account(id = "loan", name = "Loan", type = AccountType.LOAN, openingBalance = -50_000, loanTotal = 120_000, updatedAt = 1))
+        // A v6 phone renames it later; its snapshot has no loanTotal column.
+        val old = org.json.JSONObject(exportBackup(phoneA)).put("schemaVersion", 6)
+        val row = old.getJSONObject("tables").getJSONArray("accounts").getJSONObject(0)
+        row.remove("loanTotal"); row.remove("loanMonths")
+        row.put("name", "Home loan").put("updatedAt", 5)
+        mergeSnapshot(phoneA, old.toString())
+        val loan = phoneA.accounts().observeWithBalance().first().single().account
+        assertEquals(listOf<Any?>("Home loan", 120_000L), listOf(loan.name, loan.loanTotal))
+    }
+
     @Test fun twoPhonesConverge() = runBlocking {
         val bank = Account(id = "bank", name = "Bank", type = AccountType.SAVINGS, openingBalance = 1000, updatedAt = 1)
         phoneA.accounts().upsert(bank)

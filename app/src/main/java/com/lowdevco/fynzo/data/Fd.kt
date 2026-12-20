@@ -7,6 +7,7 @@ import kotlin.math.roundToLong
 
 /** Money moving in (+) or out (-) of [accountId] on a day. */
 private fun Txn.flowFor(accountId: String): Long = when {
+    type == TxnType.TRANSFER && toAccountId == this.accountId -> 0
     type == TxnType.TRANSFER && toAccountId == accountId -> amount
     type == TxnType.TRANSFER && this.accountId == accountId -> -amount
     type == TxnType.INCOME && this.accountId == accountId -> amount
@@ -23,9 +24,10 @@ fun fdValue(fd: Account, txns: List<Txn>, onDay: Long): Long {
     val until = minOf(onDay, fd.maturityDate ?: onDay)
     val quarterly = (fd.interestRate ?: 0) / 40_000.0 // basis points per year -> fraction per quarter
     val createdDay = Instant.ofEpochMilli(fd.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
-    val flows = (listOf((fd.startDate ?: createdDay) to fd.openingBalance) +
-        txns.filter { it.deletedAt == null }.map { it.date to it.flowFor(fd.id) })
-        .filter { (day, _) -> day <= onDay }
+    // Future-dated flows count at face value (0 quarters), like the balance does, so a
+    // not-yet-started FD isn't worth zero.
+    val flows = listOf((fd.startDate ?: createdDay) to fd.openingBalance) +
+        txns.filter { it.deletedAt == null }.map { it.date to it.flowFor(fd.id) }
     if (flows.sumOf { it.second } <= 0L) return 0L
     return flows.sumOf { (day, amount) ->
         val quarters = 4 * (until - day).coerceAtLeast(0) / 365.0
@@ -35,4 +37,4 @@ fun fdValue(fd: Account, txns: List<Txn>, onDay: Long): Long {
 
 /** Card limit: a fixed amount, or [Account.fdLimitPercent] of the backing FD's balance. */
 fun cardLimit(card: Account, fdBalance: Long?): Long? =
-    if (card.securedByFdId != null && fdBalance != null) fdBalance * (card.fdLimitPercent ?: 100) / 100 else card.creditLimit
+    if (card.securedByFdId != null && fdBalance != null) fdBalance.coerceAtLeast(0) * (card.fdLimitPercent ?: 100) / 100 else card.creditLimit

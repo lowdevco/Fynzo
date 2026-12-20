@@ -12,9 +12,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Account::class, Category::class, Txn::class, Budget::class, Goal::class, Subscription::class,
         Debt::class, DebtPayment::class, Asset::class,
     ],
-    version = 6,
+    version = 7,
     // v2 only adds tables and columns, so Room generates the upgrade from the exported schemas.
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7)],
 )
 abstract class FynzoDatabase : RoomDatabase() {
     abstract fun accounts(): AccountDao

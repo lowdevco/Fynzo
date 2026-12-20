@@ -28,8 +28,9 @@ fun upcomingItems(
 ): List<Upcoming> {
     val items = mutableListOf<Upcoming>()
     val names = accounts.associate { it.account.id to it.account.name }
+    val everyday = accounts.filter { it.account.type.isEveryday }.map { it.account.id }.toSet()
 
-    for (s in recurring) {
+    for (s in recurring.cappedByLoans(accounts)) {
         var due = s.nextDueDate
         var left = s.remaining ?: Int.MAX_VALUE
         val sign = if (s.type == TxnType.INCOME) 1 else -1
@@ -50,7 +51,7 @@ fun upcomingItems(
                 title = s.name,
                 detail = listOfNotNull(kind + emiLeft, s.accountId?.let { names[it] }, "added automatically".takeIf { s.autoAdd }).joinToString(" · "),
                 amount = sign * s.dueAmount(left),
-                affectsBalance = s.accountId != null && s.accountId in names,
+                affectsBalance = s.accountId != null && s.accountId in everyday,
                 overdue = due < today,
             )
             due = nextDue(due, s.cycle, s.scheduleDay())
@@ -64,8 +65,9 @@ fun upcomingItems(
             // Paying the card moves money bank -> card: the debt is already inside your total balance.
             if (due <= until) items += Upcoming(due, "${acc.name} bill", "Credit card · pay with a transfer from your bank", a.balance, affectsBalance = false)
         }
-        if (acc.type == AccountType.FD && a.balance > 0 && acc.maturityDate != null && acc.maturityDate in today..until) {
-            items += Upcoming(acc.maturityDate, "${acc.name} matures", "About ${money(fdValue(acc, fdFlows, acc.maturityDate))} · close it to move the money", 0, affectsBalance = false)
+        // A matured FD still holding money stays on today, overdue, until it is closed.
+        if (acc.type == AccountType.FD && a.balance > 0 && acc.maturityDate != null && acc.maturityDate <= until) {
+            items += Upcoming(maxOf(acc.maturityDate, today), "${acc.name} ${if (acc.maturityDate < today) "matured" else "matures"}", "About ${money(fdValue(acc, fdFlows, acc.maturityDate))} · close it to move the money", 0, affectsBalance = false, overdue = acc.maturityDate < today)
         }
         if (acc.type == AccountType.GOAL && acc.deadline != null && acc.deadline in today..until) {
             val toGo = (acc.targetAmount ?: 0) - a.balance
@@ -82,7 +84,7 @@ fun upcomingItems(
             title = if (lent) "${d.person} pays you back" else "Repay ${d.person}",
             detail = if (lent) "Lent" else "Borrowed",
             amount = if (lent) left else -left,
-            affectsBalance = d.accountId != null && d.accountId in names,
+            affectsBalance = d.accountId != null && d.accountId in everyday,
             overdue = due < today,
         )
     }

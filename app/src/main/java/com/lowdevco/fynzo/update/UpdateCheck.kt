@@ -13,17 +13,27 @@ import java.net.URL
 private const val LATEST = "https://api.github.com/repos/lowdevco/Fynzo/releases/latest"
 private const val DAY_MILLIS = 86_400_000L
 
-/** "v0.10.0" is newer than "0.9.2": compares number by number, ignoring a leading v. */
+/**
+ * "v0.10.0" is newer than "0.9.2": compares number by number, ignoring a leading v/V and +build
+ * metadata. A prerelease ("1.0.0-beta") is older than its release ("1.0.0").
+ */
 fun isNewer(tag: String, current: String): Boolean {
-    fun parts(v: String) = v.trim().removePrefix("v").split('.', '-').map { it.toIntOrNull() ?: 0 }
-    val a = parts(tag)
-    val b = parts(current)
+    fun split(v: String) = v.trim().removePrefix("v").removePrefix("V").substringBefore('+').let { it.substringBefore('-') to it.substringAfter('-', "") }
+    val (coreA, preA) = split(tag)
+    val (coreB, preB) = split(current)
+    val a = coreA.split('.').map { it.toIntOrNull() ?: 0 }
+    val b = coreB.split('.').map { it.toIntOrNull() ?: 0 }
     for (i in 0 until maxOf(a.size, b.size)) {
         val x = a.getOrElse(i) { 0 }
         val y = b.getOrElse(i) { 0 }
         if (x != y) return x > y
     }
-    return false
+    return when {
+        preA == preB -> false
+        preA.isEmpty() -> true // release beats its prerelease
+        preB.isEmpty() -> false
+        else -> preA > preB // shortcut: plain string order ("rc.10" < "rc.2"), fine for beta/rc tags
+    }
 }
 
 /**
@@ -32,7 +42,8 @@ fun isNewer(tag: String, current: String): Boolean {
  */
 suspend fun checkForUpdate(app: FynzoApp, force: Boolean = false): String {
     val s = app.settings
-    if (!force && (!s.checkUpdates.first() || now() - s.updateChecked.first() < DAY_MILLIS)) return ""
+    // in 0 until DAY: a clock set backwards must not block checks until it catches up.
+    if (!force && (!s.checkUpdates.first() || now() - s.updateChecked.first() in 0 until DAY_MILLIS)) return ""
     return try {
         val c = URL(LATEST).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000

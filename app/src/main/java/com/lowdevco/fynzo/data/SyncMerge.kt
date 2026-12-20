@@ -28,10 +28,21 @@ fun mergeSnapshot(db: FynzoDatabase, json: String): Int {
                 val row = rows.getJSONObject(i)
                 val id = row.optString("id")
                 val remoteTime = row.optLong("updatedAt")
-                val localTime = sql.query("SELECT updatedAt FROM $table WHERE id = ?", arrayOf(id)).use { c ->
-                    if (c.moveToFirst()) c.getLong(0) else null
+                var localTime: Long? = null
+                var localCanon = ""
+                sql.query("SELECT * FROM $table WHERE id = ?", arrayOf(id)).use { c ->
+                    if (c.moveToFirst()) {
+                        localTime = c.getLong(c.getColumnIndexOrThrow("updatedAt"))
+                        localCanon = row.keys().asSequence().sorted().joinToString("\u0000") { k ->
+                            val i = c.getColumnIndex(k)
+                            if (i < 0 || c.isNull(i)) "null" else c.getString(i)
+                        }
+                    }
                 }
-                if (localTime == null || remoteTime > localTime) {
+                // Same timestamp on both phones: both must keep the same copy, so the larger content wins.
+                val remoteCanon = row.keys().asSequence().sorted().joinToString("\u0000") { row.get(it).toString() }
+                val lt = localTime
+                if (lt == null || remoteTime > lt || (remoteTime == lt && remoteCanon > localCanon)) {
                     // Separate devices can create distinct IDs for the same unique budget.
                     if (table == "budgets") {
                         val winner = sql.query(
@@ -43,7 +54,9 @@ fun mergeSnapshot(db: FynzoDatabase, json: String): Int {
                         }
                         if (winner) continue
                     }
-                    sql.insert(table, SQLiteDatabase.CONFLICT_REPLACE, rowValues(row, table))
+                    // An older app sends fewer columns: update only those, so newer columns aren't wiped.
+                    if (lt == null) sql.insert(table, SQLiteDatabase.CONFLICT_REPLACE, rowValues(row, table))
+                    else sql.update(table, SQLiteDatabase.CONFLICT_REPLACE, rowValues(row, table), "id = ?", arrayOf(id))
                     changed++
                 }
             }

@@ -9,6 +9,8 @@ import java.net.URLEncoder
 /** Thrown when Google says the access token is no longer valid; the user has to sign in again. */
 class SignInNeeded : Exception()
 class DriveConflict : IOException()
+/** A 4xx Drive won't change its mind about (not 408/429). Not an IOException, so it isn't retried. */
+class DriveRejected(val code: Int) : Exception("Google Drive replied $code")
 
 /**
  * The few Google Drive / profile calls Fynzo makes, straight from the phone (no server).
@@ -33,6 +35,7 @@ class Drive(private val token: String) {
             val code = c.responseCode
             if (code == 412) throw DriveConflict()
             if (code == 401) throw SignInNeeded()
+            if (code in 400..499 && code != 408 && code != 429) throw DriveRejected(code)
             if (code !in 200..299) throw IOException("Google Drive replied $code")
             return c.inputStream.use { it.readBytes().decodeToString() }
         } finally {
@@ -49,7 +52,7 @@ class Drive(private val token: String) {
     fun findFiles(): List<String> {
         val q = URLEncoder.encode("name = '$fileName'", "UTF-8")
         val page = JSONObject(call("https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=nextPageToken,files(id)&q=$q"))
-        if (page.has("nextPageToken")) throw IOException("Too many sync files")
+        if (page.has("nextPageToken")) throw com.lowdevco.fynzo.data.BackupException("Your Drive has too many Fynzo sync copies. In Settings > Danger Zone, delete Fynzo data from Google Drive, then turn sync back on.")
         val files = page.getJSONArray("files")
         return List(files.length()) { files.getJSONObject(it).getString("id") }.sorted()
     }
@@ -68,7 +71,7 @@ class Drive(private val token: String) {
             call("https://www.googleapis.com/upload/drive/v2/files/$id?uploadType=media", "PUT", content.toByteArray(), "application/json", requireNotNull(revision))
             return
         }
-        val boundary = "fynzo-boundary"
+        val boundary = "fynzo-${java.util.UUID.randomUUID()}" // can't appear inside the content by chance
         val body = buildString {
             append("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
             append(JSONObject().put("name", fileName).put("parents", org.json.JSONArray().put("appDataFolder")).toString())

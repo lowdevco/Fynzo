@@ -13,6 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 class FynzoApp : Application() {
     val db by lazy { FynzoDatabase.build(this) }
@@ -48,11 +51,21 @@ class FynzoApp : Application() {
                 }
             }
         }
+        // Currency is a per-phone setting but synced/restored accounts carry it: follow them when another
+        // phone (or a backup) switched it, so new entries don't use the old currency.
+        scope.launch {
+            db.accounts().observeWithBalance()
+                .map { list -> list.map { it.account.currency }.distinct().singleOrNull() }
+                .distinctUntilChanged()
+                .collect { code -> if (code != null && code != settings.currency.first()) settings.setCurrency(code) }
+        }
         // Any change to the data: sync 30 s later (a burst of edits becomes one sync), once online.
         scope.launch {
             db.invalidationTracker.addObserver(object : InvalidationTracker.Observer(Tables.toTypedArray()) {
                 override fun onInvalidated(tables: Set<String>) {
-                    if (syncOn) SyncWorker.request(this@FynzoApp, delaySeconds = 30)
+                    // While a sync holds the lock these are its own merge writes: re-syncing would only re-upload,
+                    // and REPLACE would cancel the running sync.
+                    if (syncOn && !SyncWorker.syncLock.isLocked) SyncWorker.request(this@FynzoApp, delaySeconds = 30)
                 }
             })
         }

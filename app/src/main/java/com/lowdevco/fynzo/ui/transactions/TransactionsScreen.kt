@@ -112,6 +112,8 @@ class TransactionsViewModel(private val db: FynzoDatabase) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val accounts = db.accounts().observeWithBalance().map { list -> list.map { it.account } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val balances = db.accounts().observeWithBalance().map { list -> list.associate { it.account.id to it.balance } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
     val categories = db.categories().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     // The newest expense and income pre-fill the add form with the account and category used last.
@@ -141,6 +143,7 @@ private fun Category.displayName() = if (type == CategoryType.INCOME) "$name (in
 fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccounts: () -> Unit = {}, vm: TransactionsViewModel = viewModel(factory = TransactionsViewModel.Factory)) {
     val rows by vm.rows.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
+    val balances by vm.balances.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val month by vm.month.collectAsStateWithLifecycle()
     val accountFilter by vm.accountFilter.collectAsStateWithLifecycle()
@@ -183,7 +186,8 @@ fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccoun
             val queryOk = q.isEmpty() ||
                 r.txn.note.lowercase().contains(q) ||
                 (r.categoryName?.lowercase()?.contains(q) == true) ||
-                r.accountName.lowercase().contains(q)
+                r.accountName.lowercase().contains(q) ||
+                (r.toAccountName?.lowercase()?.contains(q) == true)
             typeOk && queryOk
         }
     }
@@ -351,8 +355,10 @@ fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccoun
     editing?.let { txn ->
         TxnDialog(
             txn = txn,
-            isNew = rows.orEmpty().none { it.txn.id == txn.id },
+            // Decided once: after Save the row appears and would flip this mid-close.
+            isNew = remember(txn.id) { rows.orEmpty().none { it.txn.id == txn.id } },
             accounts = accounts,
+            balances = balances,
             categories = categories,
             last = mapOf(TxnType.EXPENSE to lastExpense, TxnType.INCOME to lastIncome),
             onAccounts = { editing = null; onAccounts() },
@@ -478,6 +484,7 @@ private fun TxnDialog(
     txn: Txn,
     isNew: Boolean,
     accounts: List<Account>,
+    balances: Map<String, Long>,
     categories: List<Category>,
     last: Map<TxnType, Txn?>,
     onAccounts: () -> Unit,
@@ -502,6 +509,8 @@ private fun TxnDialog(
     // Accounts may still be loading when the form opens from the widget; fall back to the first one.
     // Income and spending happen in everyday accounts; transfers can also reach savings jars and FDs.
     val everyday = accounts.filter { it.type.isEveryday }
+    // Existing jar/FD transfers stay editable even with no everyday account.
+    val noAccounts = everyday.isEmpty() && (isNew || txn.type != TxnType.TRANSFER)
     val fromOptions = if (type == TxnType.TRANSFER) accounts else everyday
     val account = fromOptions.find { it.id == accountId }
         ?: everyday.find { it.id == (last[type] ?: last[TxnType.EXPENSE])?.accountId }?.takeIf { isNew }
@@ -513,7 +522,12 @@ private fun TxnDialog(
     // starts with the category last used for that type unless the user picked one.
     val category = typeCategories.find { it.id == categoryId }
         ?: typeCategories.find { it.id == last[type]?.categoryId }.takeIf { isNew && !categoryTouched }
-    val valid = amount != null && account != null &&
+    // A jar or FD can't pay out more than it holds (an edit gets its own old amount back first).
+    val available = account?.takeIf { type == TxnType.TRANSFER && (it.type == AccountType.GOAL || it.type == AccountType.FD) }?.let {
+        (balances[it.id] ?: 0) + if (!isNew && txn.type == TxnType.TRANSFER && txn.accountId == it.id) txn.amount else 0
+    }
+    val overdrawn = amount != null && available != null && amount > available
+    val valid = amount != null && account != null && !overdrawn &&
         (type != TxnType.TRANSFER || (toAccountId != null && toAccountId != account.id))
 
     fun build(): Txn {
@@ -531,13 +545,13 @@ private fun TxnDialog(
 
     com.lowdevco.fynzo.ui.FynzoFormDialog(
         title = if (isNew) "New transaction" else "Edit transaction",
-        confirmLabel = if (everyday.isEmpty()) "Open accounts" else "Save",
-        confirmEnabled = if (everyday.isEmpty()) true else valid,
+        confirmLabel = if (noAccounts) "Open accounts" else "Save",
+        confirmEnabled = if (noAccounts) true else valid,
         onDismiss = onDismiss,
-        onConfirm = { if (everyday.isEmpty()) onAccounts() else onSave(build()) },
-        onDelete = if (!isNew && everyday.isNotEmpty()) ({ confirmDelete = true }) else null,
+        onConfirm = { if (noAccounts) onAccounts() else onSave(build()) },
+        onDelete = if (!isNew && !noAccounts) ({ confirmDelete = true }) else null,
     ) {
-        if (everyday.isEmpty()) {
+        if (noAccounts) {
             Text(
                 "Create a cash, bank or credit account before adding a transaction.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -547,8 +561,13 @@ private fun TxnDialog(
             OutlinedTextField(
                 amountText, { amountText = it },
                 label = { Text("Amount") },
-                isError = amountText.isNotBlank() && amount == null,
-                supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+                isError = (amountText.isNotBlank() && amount == null) || overdrawn,
+                supportingText = when {
+                    amountText.isNotBlank() && amount == null -> ({ Text("Enter an amount above 0, max 2 decimals") })
+                    overdrawn -> ({ Text("${account?.name} holds only ${formatAmount(available!!, account?.currency ?: cur)}") })
+                    type == TxnType.TRANSFER && account?.type == AccountType.LOAN -> ({ Text("Moving money out of a loan adds to what you owe.") })
+                    else -> null
+                },
                 singleLine = true,
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),

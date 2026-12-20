@@ -91,5 +91,11 @@ class InsightsTest {
         assertEquals(800L, f.billsDue) // 3 gym weeks + the last EMI
         assertEquals(10_000L + 30_000 - 800 - 100 * 21, f.balance)
         assertEquals(null, forecastMonthEnd(0, rows, recurring, java.time.LocalDate.of(2026, 12, 31)))
+
+        // Unpaid rent that is overdue or due today still has to come out this month.
+        for (due in listOf(5, 10)) {
+            val rent = Subscription(name = "Rent", amount = 25_000, cycle = Cycle.MONTHLY, nextDueDate = java.time.LocalDate.of(2026, 12, due).toEpochDay(), accountId = "a")
+            assertEquals(25_000L, forecastMonthEnd(10_000, rows, listOf(rent), today)!!.billsDue)
+        }
     }
 }

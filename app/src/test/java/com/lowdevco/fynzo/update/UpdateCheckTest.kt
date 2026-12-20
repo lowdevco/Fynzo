@@ -11,5 +11,10 @@ class UpdateCheckTest {
         assertEquals(false, isNewer("v1.0.0", "1.0.0"))
         assertEquals(false, isNewer("v1.0", "1.0.0"))
         assertEquals(false, isNewer("v0.9.9", "1.0.0"))
+        assertEquals(true, isNewer("V1.0.1", "1.0.0"))
+        assertEquals(false, isNewer("v1.0.0+build.7", "1.0.0"))
+        assertEquals(true, isNewer("v1.0.0", "1.0.0-beta"))
+        assertEquals(false, isNewer("v1.0.0-beta", "1.0.0"))
+        assertEquals(true, isNewer("v1.0.0-rc", "1.0.0-beta"))
     }
 }

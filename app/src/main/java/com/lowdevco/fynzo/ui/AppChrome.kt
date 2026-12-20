@@ -502,7 +502,7 @@ internal fun FynzoDetailSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (extraActionLabel != null && onExtraAction != null) {
                     FilledTonalButton(
-                        onClick = onExtraAction,
+                        onClick = rememberOnce(onExtraAction),
                         modifier = Modifier.weight(1f).height(50.dp),
                         shape = RoundedCornerShape(16.dp),
                     ) {
@@ -522,6 +522,16 @@ internal fun FynzoDetailSheet(
                 }
             }
         }
+    }
+}
+
+/** Drops repeat taps within a second: both taps of a double-tap land before the sheet closes. */
+@Composable
+internal fun rememberOnce(action: () -> Unit): () -> Unit {
+    var last by remember { mutableLongStateOf(0L) }
+    return {
+        val t = android.os.SystemClock.uptimeMillis()
+        if (t - last > 1_000) { last = t; action() }
     }
 }
 
@@ -597,7 +607,7 @@ internal fun FynzoFormDialog(
             )
             Spacer(Modifier.height(16.dp))
             Button(
-                onClick = onConfirm,
+                onClick = rememberOnce(onConfirm),
                 enabled = confirmEnabled,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(16.dp),

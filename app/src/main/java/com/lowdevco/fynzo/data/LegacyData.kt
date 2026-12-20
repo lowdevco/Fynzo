@@ -9,7 +9,27 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * Used by the 2 -> 3 upgrade and after restoring a v1/v2 backup.
  */
 fun moveLegacyGoalsAndFds(db: SupportSQLiteDatabase) {
-    val currency = "COALESCE((SELECT currency FROM accounts LIMIT 1), 'INR')"
+    val currency = "COALESCE((SELECT currency FROM accounts WHERE deletedAt IS NULL ORDER BY createdAt LIMIT 1), 'INR')"
+    // A synced v2 row may be a newer edit (or deletion) of an account moved earlier: apply it before
+    // INSERT OR IGNORE skips it. (Correlated subqueries: UPSERT needs SQLite 3.24, minSdk 26 has 3.18.)
+    db.execSQL(
+        """UPDATE accounts SET
+             name = (SELECT g.name FROM goals g WHERE g.id = accounts.id),
+             openingBalance = (SELECT g.savedAmount FROM goals g WHERE g.id = accounts.id),
+             targetAmount = (SELECT g.targetAmount FROM goals g WHERE g.id = accounts.id),
+             deadline = (SELECT g.deadline FROM goals g WHERE g.id = accounts.id),
+             deletedAt = (SELECT g.deletedAt FROM goals g WHERE g.id = accounts.id),
+             updatedAt = (SELECT g.updatedAt FROM goals g WHERE g.id = accounts.id)
+           WHERE id IN (SELECT g.id FROM goals g WHERE g.updatedAt > accounts.updatedAt)"""
+    )
+    db.execSQL(
+        """UPDATE accounts SET
+             name = (SELECT f.name FROM assets f WHERE f.id = accounts.id),
+             openingBalance = (SELECT f.value FROM assets f WHERE f.id = accounts.id),
+             deletedAt = (SELECT f.deletedAt FROM assets f WHERE f.id = accounts.id),
+             updatedAt = (SELECT f.updatedAt FROM assets f WHERE f.id = accounts.id)
+           WHERE id IN (SELECT f.id FROM assets f WHERE f.kind = 'FD' AND f.updatedAt > accounts.updatedAt)"""
+    )
     db.execSQL(
         """INSERT OR IGNORE INTO accounts (id, name, type, openingBalance, currency, createdAt, updatedAt, deletedAt, targetAmount, deadline)
            SELECT id, name, 'GOAL', savedAmount, $currency, updatedAt, updatedAt, deletedAt, targetAmount, deadline FROM goals"""

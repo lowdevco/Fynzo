@@ -6,6 +6,20 @@ import org.junit.Test
 import java.time.LocalDate
 
 class LoanTest {
+    @Test fun reducingBalanceUsesAnnualRateAndFullTerm() {
+        assertEquals(10_000_000L, loanRepayment(10_000_000, 0, 24))
+        assertEquals(10_100_000L, loanRepayment(10_000_000, 1200, 1))
+        assertEquals(11_297_633L, loanRepayment(10_000_000, 1200, 24))
+        assertNull(loanRepayment(Long.MAX_VALUE, 1200, 24))
+        assertNull(loanRepayment(100, 1200, 0))
+    }
+
+    @Test fun progressUsesTotalIncludingInterestInsteadOfPrincipal() {
+        val account = Account(name = "Loan", type = AccountType.LOAN, openingBalance = -22000,
+            targetAmount = 21000, loanTotal = 24000)
+        assertEquals(8, loanStatus(AccountWithBalance(account, -22000), emptyList()).repaidPercent)
+    }
+
     private fun day(y: Int, m: Int, d: Int) = LocalDate.of(y, m, d).toEpochDay()
     private val loan = Account(id = "loan", name = "Bike loan", type = AccountType.LOAN, openingBalance = -60_000, targetAmount = 100_000)
 
@@ -18,6 +32,22 @@ class LoanTest {
         assertEquals(emi, status.emi)
         assertEquals(3, status.paymentsLeft)
         assertEquals(day(2027, 3, 31), status.lastPayment) // keeps the 31st after February
+    }
+
+    @Test fun prepaidLoanCapsEmisLeft() {
+        val emi = Subscription(name = "Bike EMI", amount = 20_000, cycle = Cycle.MONTHLY, nextDueDate = day(2027, 1, 31),
+            remaining = 3, totalPayments = 5, loanAccountId = "loan")
+        assertEquals(1, loanStatus(AccountWithBalance(loan, -15_000), listOf(emi)).paymentsLeft)
+        val paidOff = listOf(emi).cappedByLoans(listOf(AccountWithBalance(loan, 0)))
+        assertEquals(0, paidOff.single().remaining)
+        assertEquals(emptyList<Upcoming>(), upcomingItems(day(2027, 1, 1), day(2027, 12, 31), listOf(emi),
+            listOf(AccountWithBalance(loan, 0)), emptyList(), emptyList()) { it.toString() })
+    }
+
+    @Test fun overpaidLoanRaisesNetWorth() {
+        val bank = AccountWithBalance(Account(name = "Bank", type = AccountType.SAVINGS, openingBalance = 0), 90_000)
+        val nw = netWorth(listOf(bank, AccountWithBalance(loan, 10_000)), emptyList(), emptyList(), emptyList(), emptyList(), 0)
+        assertEquals(100_000L, nw.total)
     }
 
     @Test fun paidOffLoanIgnoresFinishedEmi() {

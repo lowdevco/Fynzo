@@ -57,12 +57,12 @@ import com.lowdevco.fynzo.data.Subscription
 import com.lowdevco.fynzo.data.TxnType
 import com.lowdevco.fynzo.data.emiInstallment
 import com.lowdevco.fynzo.data.emiProgress
+import com.lowdevco.fynzo.data.contractTotal
 import com.lowdevco.fynzo.data.amountInputText
 import com.lowdevco.fynzo.data.dueLabel
 import com.lowdevco.fynzo.data.formatAmount
 import com.lowdevco.fynzo.data.monthlyCost
 import com.lowdevco.fynzo.data.nextDue
-import com.lowdevco.fynzo.data.now
 import com.lowdevco.fynzo.data.parseAmount
 import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.data.isEveryday
@@ -84,12 +84,14 @@ class SubscriptionsViewModel(private val db: FynzoDatabase) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val loans = db.accounts().observeWithBalance().map { list -> list.map { it.account }.filter { it.type == AccountType.LOAN } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    /** What each loan account still owes, to prefill a new EMI's total. */
+    /** Used only to infer the paid count when linking a previously tracked loan. */
     val loanOwed = db.accounts().observeWithBalance()
         .map { list -> list.filter { it.account.type == AccountType.LOAN }.associate { it.account.id to (-it.balance).coerceAtLeast(0) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
-    fun save(s: Subscription) = viewModelScope.launch { db.subscriptions().upsert(s.copy(updatedAt = now())) }
+    fun save(s: Subscription, previous: Subscription?, result: (String?) -> Unit) = viewModelScope.launch {
+        result(db.subscriptions().saveEntry(s, previous))
+    }
     fun delete(id: String) = viewModelScope.launch { db.subscriptions().softDelete(id) }
     fun pay(s: Subscription) = viewModelScope.launch { db.subscriptions().pay(s, LocalDate.now().toEpochDay()) }
 
@@ -245,14 +247,26 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
     }
 
     editing?.let { s ->
+        val isNew = subs.none { it.id == s.id }
+        var error by remember(s.id) { mutableStateOf<String?>(null) }
+        var saving by remember(s.id) { mutableStateOf(false) }
         SubscriptionDialog(
+            error = error,
+            saving = saving,
             subscription = s,
-            isNew = subs.none { it.id == s.id },
+            isNew = isNew,
             accounts = accounts,
             loans = loans,
             loanOwed = loanOwed,
             onDismiss = { editing = null },
-            onSave = { vm.save(it); editing = null },
+            onSave = { entry ->
+                saving = true
+                vm.save(entry, s.takeUnless { isNew }) { message ->
+                    saving = false
+                    error = message
+                    if (message == null && editing?.id == s.id) editing = null
+                }
+            },
             onDelete = { vm.delete(s.id); editing = null },
         )
     }
@@ -260,6 +274,8 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
     paying?.let { s ->
         val account = accounts.find { it.id == s.accountId }
         val loan = loans.find { it.id == s.loanAccountId }?.takeIf { s.type == TxnType.EXPENSE }
+        val loanGone = s.loanAccountId != null && s.type == TxnType.EXPENSE && loan == null
+        val missingSource = loanGone || (loan != null && account == null)
         val income = s.type == TxnType.INCOME
         val next = LocalDate.ofEpochDay(nextDue(s.nextDueDate, s.cycle, s.scheduleDay())).format(DayFormat)
         val after = if (s.remaining == 1) "This is the last EMI." else "The next date moves to $next."
@@ -268,7 +284,11 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
             title = { Text(if (income) "Mark ${s.name} as received?" else "Mark ${s.name} as paid?") },
             text = {
                 Text(
-                    if (account != null && loan != null) {
+                    if (loanGone) {
+                        "This EMI's loan account was deleted. Edit the EMI to remove the loan link first."
+                    } else if (missingSource) {
+                        "Edit this EMI and choose Paid from before recording a loan payment."
+                    } else if (account != null && loan != null) {
                         "Moves ${formatAmount(s.dueAmount(), appCurrency)} from ${account.name} to ${loan.name} today, lowering what you owe. $after"
                     } else if (account != null) {
                         "Adds ${formatAmount(s.dueAmount(), appCurrency)} ${if (income) "income to" else "expense from"} ${account.name} today. $after"
@@ -277,7 +297,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
                     }
                 )
             },
-            confirmButton = { TextButton(onClick = { vm.pay(s); paying = null }) { Text(if (income) "Mark received" else "Mark paid") } },
+            confirmButton = { TextButton(enabled = !missingSource, onClick = { vm.pay(s); paying = null }) { Text(if (income) "Mark received" else "Mark paid") } },
             dismissButton = { TextButton(onClick = { paying = null }) { Text("Cancel") } },
         )
     }
@@ -285,6 +305,8 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
 
 @Composable
 private fun SubscriptionDialog(
+    error: String?,
+    saving: Boolean,
     subscription: Subscription,
     isNew: Boolean,
     accounts: List<Account>,
@@ -310,22 +332,29 @@ private fun SubscriptionDialog(
     var loanId by remember { mutableStateOf(subscription.loanAccountId) }
     var autoAdd by remember { mutableStateOf(subscription.autoAdd) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val amount = parseAmount(amountText, cur)?.takeIf { it > 0 }
-    val tenure = tenureText.toIntOrNull()?.takeIf { it in 1..600 }
-    // A new EMI must have at least one payment left; an existing one may be fully paid.
-    val paid = paidText.toIntOrNull()?.takeIf { p -> tenure != null && p in 0..(if (isNew) tenure - 1 else tenure) }
     val emi = kind == Kind.EMI
-    val newEmi = emi && isNew
-    val installment = if (newEmi) amount?.let { a -> tenure?.let { emiInstallment(a, it) } } else amount
+    val linked = if (emi) loans.find { it.id == loanId } else null
+    val linkedTotal = linked?.loanTotal ?: linked?.let {
+        if (it.id == subscription.loanAccountId) subscription.contractTotal() ?: -it.openingBalance
+        else -it.openingBalance
+    }
+    val amount = linkedTotal ?: parseAmount(amountText, cur)?.takeIf { it > 0 }
+    val tenure = linked?.loanMonths ?: tenureText.toIntOrNull()?.takeIf { it in 1..600 }
+    val paid = paidText.toIntOrNull()?.takeIf { tenure != null && it in 0..tenure }
+    val useTotal = emi && (isNew || linked != null)
+    val installment = if (useTotal) amount?.let { a -> tenure?.let { emiInstallment(a, it) } } else amount
     val left = if (tenure != null && paid != null) tenure - paid else null
     val extra = when {
         !emi -> 0L
-        newEmi && tenure != null && amount != null -> amount % tenure
-        !newEmi && installment == subscription.amount && tenure == subscription.totalPayments -> subscription.finalExtra
+        useTotal && tenure != null && amount != null -> amount % tenure
+        !useTotal && installment == subscription.amount && tenure == subscription.totalPayments -> subscription.finalExtra
         else -> 0L
     }
-    val valid = (!emi || (tenure != null && installment != null && installment <= (Long.MAX_VALUE - extra) / tenure)) &&
-        name.isNotBlank() && installment != null && installment > 0 && (!emi || left != null)
+    val hasSource = !emi || loanId == null || left == 0 || accounts.any { it.id == accountId }
+    val scheduleValid = tenure != null && installment != null && installment > 0 &&
+        installment <= (Long.MAX_VALUE - extra) / tenure && left != null
+    val valid = !saving && hasSource && name.isNotBlank() && installment != null && installment > 0 &&
+        (!emi || (scheduleValid && (loanId == null || linked != null)))
     val today = java.time.LocalDate.now().toEpochDay()
 
     com.lowdevco.fynzo.ui.FynzoFormDialog(
@@ -356,13 +385,42 @@ private fun SubscriptionDialog(
         if (isNew) {
             Segments(Kind.entries.map { it.label }, kind.ordinal) { kind = Kind.entries[it] }
         }
+        if (emi && loans.isNotEmpty()) {
+            DropdownField(
+                label = "Loan account",
+                options = listOf<Account?>(null) + loans,
+                selected = linked,
+                optionLabel = { it?.name ?: "None (count EMIs as spending)" },
+                onSelect = { loan ->
+                    if (loan?.id != loanId) {
+                        loanId = loan?.id
+                        if (loan != null) {
+                            if (name.isBlank()) name = loan.name
+                            val total = loan.loanTotal ?: -loan.openingBalance
+                            val owed = loanOwed[loan.id] ?: total
+                            val n = loan.loanMonths ?: tenureText.toIntOrNull()
+                            if (owed < total && n != null && n in 1..600 && total >= n) {
+                                paidText = if (owed == 0L) n.toString()
+                                    // Still owing means at least one EMI is left.
+                                    else ((total - owed) / (total / n)).coerceIn(0L, n - 1L).toString()
+                            }
+                        }
+                    }
+                },
+            )
+        }
         OutlinedTextField(name, { name = it }, label = { Text(if (emi) "Loan name, e.g. Phone EMI" else "Name") }, singleLine = true,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
         OutlinedTextField(
-            amountText, { amountText = it },
-            label = { Text(if (newEmi) "Total amount to repay" else if (emi) "Monthly EMI" else "Amount") },
-            isError = amountText.isNotBlank() && amount == null,
-            supportingText = if (amountText.isNotBlank() && amount == null) ({ Text("Enter an amount above 0, max 2 decimals") }) else null,
+            linkedTotal?.let { amountInputText(it, cur) } ?: amountText, { amountText = it },
+            readOnly = linked != null,
+            label = { Text(if (useTotal) "Total amount to repay" else if (emi) "Monthly EMI" else "Amount") },
+            isError = (amountText.isNotBlank() && amount == null) || (linkedTotal != null && linkedTotal <= 0),
+            supportingText = when {
+                linkedTotal != null && linkedTotal <= 0 -> ({ Text("This loan has no amount left to repay. Edit the loan first.") })
+                amountText.isNotBlank() && amount == null -> ({ Text("Enter an amount above 0, max 2 decimals") })
+                else -> null
+            },
             singleLine = true,
             shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -371,7 +429,8 @@ private fun SubscriptionDialog(
         if (emi) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    tenureText, { tenureText = it.filter(Char::isDigit).take(3) },
+                    linked?.loanMonths?.toString() ?: tenureText, { tenureText = it.filter(Char::isDigit).take(3) },
+                    readOnly = linked?.loanMonths != null,
                     label = { Text("Total EMIs") },
                     isError = tenureText.isNotBlank() && tenure == null,
                     singleLine = true,
@@ -389,14 +448,19 @@ private fun SubscriptionDialog(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (installment != null && tenure != null && paid != null && left != null) {
+            if (linked != null) {
+                Text("Include all EMIs already paid. Saving updates the loan balance without charging your bank again.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (installment != null && tenure != null && paid != null && left != null &&
+                installment > 0 && installment <= (Long.MAX_VALUE - extra) / tenure) {
                 Text(
-                    "${formatAmount(installment, cur)} per month · $paid of $tenure paid · " +
+                    "${formatAmount(installment, cur)} per month · $paid of $tenure paid · $left EMIs left · " +
                         "${formatAmount(installment * paid + (if (left == 0) extra else 0L), cur)} repaid · ${formatAmount(installment * left + (if (left > 0) extra else 0L), cur)} left",
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else if (tenure != null && paidText.isNotBlank() && paid == null) {
-                Text("EMIs paid must be less than the tenure.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text("EMIs paid must be between 0 and the total.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         } else {
             Segments(Cycle.entries.map { it.label }, cycle.ordinal) { cycle = Cycle.entries[it] }
@@ -417,28 +481,8 @@ private fun SubscriptionDialog(
             optionLabel = { it?.name ?: "No account (don't record transactions)" },
             onSelect = { accountId = it?.id },
         )
-        if (emi && loans.isNotEmpty()) {
-            DropdownField(
-                label = "Loan account",
-                options = listOf<Account?>(null) + loans,
-                selected = loans.find { it.id == loanId },
-                optionLabel = { it?.name ?: "None (count EMIs as spending)" },
-                onSelect = { loan ->
-                    loanId = loan?.id
-                    // A new EMI's total is what the loan still owes.
-                    val owed = loan?.let { loanOwed[it.id] }
-                    if (isNew && owed != null && owed > 0) amountText = amountInputText(owed, cur)
-                },
-            )
-            if (loanId != null) {
-                Text(
-                    if (accountId == null) "Choose Paid from too, so each EMI moves money into the loan."
-                    else "Each EMI moves money from Paid from into this loan and lowers what you owe. It isn't counted as spending.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (accountId == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        if (!hasSource) Text("Choose Paid from to record future loan payments.", color = MaterialTheme.colorScheme.error)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Add automatically on the date", Modifier.weight(1f))
             Switch(checked = autoAdd && accountId != null, onCheckedChange = { autoAdd = it }, enabled = accountId != null)

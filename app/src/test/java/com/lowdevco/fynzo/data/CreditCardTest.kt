@@ -26,10 +26,13 @@ class CreditCardTest {
             Txn(accountId = "c", amount = 300, type = TxnType.EXPENSE, date = day(2026, 12, 16)),
             Txn(accountId = "c", amount = 200, type = TxnType.EXPENSE, date = day(2026, 12, 15)), // on statement day: last cycle
             Txn(accountId = "other", amount = 999, type = TxnType.EXPENSE, date = day(2026, 12, 17)),
-            Txn(accountId = "c", amount = 50, type = TxnType.INCOME, date = day(2026, 12, 17)), // refund, not spend
+            Txn(accountId = "c", amount = 50, type = TxnType.INCOME, date = day(2026, 12, 17)), // refund: takes back spending this cycle
             Txn(accountId = "c", amount = 500, type = TxnType.EXPENSE, date = day(2026, 12, 17), deletedAt = 1L), // deleted: ignored
         )
-        assertEquals(CardStatus(300, 900, day(2027, 1, 5)), cardStatus(card, txns, today))
+        assertEquals(CardStatus(250, 900, day(2027, 1, 5)), cardStatus(card, txns, today))
+        // A secured card's limit never goes negative, and with no limit there is no "% used".
+        assertEquals(0L, cardLimit(card.account.copy(securedByFdId = "fd"), -5_000))
+        assertEquals(null, CardStatus(0, 900, null, limit = 0).usedPercent)
     }
 }
 

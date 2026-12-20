@@ -20,7 +20,16 @@ class FdTest {
             Txn(accountId = "bank", toAccountId = "fd", amount = 1, type = TxnType.TRANSFER, date = 400, deletedAt = 1), // deleted: ignored
         )
         assertEquals(107_185_90L + 40_000_00L, fdValue(fd, txns, 365))
-        assertEquals(100_000_00L, fdValue(fd, txns, 0)) // future flows don't count yet
+        assertEquals(140_000_00L, fdValue(fd, txns, 0)) // future flows count at face value, like the balance
+    }
+
+    @Test fun futureStartFdKeepsFaceValueAndSelfTransfersAreIgnored() {
+        val future = fd.copy(openingBalance = 0, startDate = 100)
+        val txns = listOf(
+            Txn(accountId = "bank", toAccountId = "fd", amount = 50_000_00, type = TxnType.TRANSFER, date = 100),
+            Txn(accountId = "fd", toAccountId = "fd", amount = 9_999_00, type = TxnType.TRANSFER, date = 100),
+        )
+        assertEquals(50_000_00L, fdValue(future, txns, 95)) // was 0 before the start date
     }
 
     @Test fun interestStopsAtMaturity() {

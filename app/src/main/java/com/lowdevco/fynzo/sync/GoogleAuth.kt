@@ -29,7 +29,11 @@ object GoogleAuth {
 
     /** An access token without showing any UI, or null if the user must sign in again. Call off the main thread. */
     fun tokenSilently(context: Context): String? {
-        val result = Tasks.await(authorize(context))
+        val result = try {
+            Tasks.await(authorize(context), 30, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            throw java.io.IOException("Google sign-in timed out") // retried like a network error
+        }
         return if (result.hasResolution()) null else result.accessToken
     }
 }

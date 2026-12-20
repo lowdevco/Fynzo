@@ -49,6 +49,10 @@ data class Account(
     /** Savings jars: target amount and optional deadline. Loans: targetAmount is the original amount borrowed. */
     val targetAmount: Long? = null,
     val deadline: Long? = null,
+    /** Full contracted repayment, independent of the opening balance after historical EMIs. */
+    val loanTotal: Long? = null,
+    /** Term used to calculate reducing-balance interest. Null for a lender-supplied total. */
+    val loanMonths: Int? = null,
     val createdAt: Long = now(),
     val updatedAt: Long = now(),
     val deletedAt: Long? = null,

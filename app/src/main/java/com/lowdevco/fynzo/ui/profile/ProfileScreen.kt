@@ -72,11 +72,34 @@ class ProfileViewModel(private val app: FynzoApp) : ViewModel() {
     /** Messages from sign-in. */
     val message = MutableStateFlow<String?>(null)
 
-    /** After Google says yes: read the profile, save the photo, start syncing. */
+    /** A sign-in to a different account than this phone last used, waiting for the user to agree to merge. */
+    data class PendingSignIn(val name: String, val email: String, val photo: String?, val previous: String)
+    val pendingSwitch = MutableStateFlow<PendingSignIn?>(null)
+
+    /** After Google says yes: read the profile; a different account than before asks first. */
     fun onSignedIn(token: String) = viewModelScope.launch {
         message.value = try {
+            val (name, email, photo) = withContext(Dispatchers.IO) { Drive(token).profile() }
+            val previous = s.profile.first()?.email ?: s.previousEmail.first()
+            if (previous != null && !previous.equals(email, ignoreCase = true)) {
+                pendingSwitch.value = PendingSignIn(name, email, photo, previous)
+                null
+            } else finishSignIn(name, email, photo)
+        } catch (e: Exception) {
+            "Couldn't read your Google profile: ${e.message}"
+        }
+    }
+
+    fun confirmSwitch() = viewModelScope.launch {
+        val p = pendingSwitch.value ?: return@launch
+        pendingSwitch.value = null
+        message.value = finishSignIn(p.name, p.email, p.photo)
+    }
+
+    /** Saves the photo and starts syncing. Returns an error message or null. */
+    private suspend fun finishSignIn(name: String, email: String, photo: String?): String? =
+        try {
             withContext(Dispatchers.IO) {
-                val (name, email, photo) = Drive(token).profile()
                 val file = profilePhoto(app)
                 // A missing photo must never expose the previously signed-in person's picture.
                 if (s.profile.first()?.email != email && file.exists()) check(file.delete())
@@ -96,9 +119,8 @@ class ProfileViewModel(private val app: FynzoApp) : ViewModel() {
             app.photoRevision.value++
             null
         } catch (e: Exception) {
-            "Couldn't read your Google profile: ${e.message}"
+            "Couldn't finish signing in: ${e.message}"
         }
-    }
 
     fun signInFailed(why: String?) {
         message.value = "Sign-in didn't finish" + (why?.let { ": $it" } ?: ".")
@@ -131,6 +153,16 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
     val lastSync by vm.lastSync.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val pendingSwitch by vm.pendingSwitch.collectAsStateWithLifecycle()
+    pendingSwitch?.let { p ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.pendingSwitch.value = null },
+            title = { Text("Sync with ${p.email}?") },
+            text = { Text("This phone last synced with ${p.previous}. Its records will be merged into ${p.email}'s Fynzo data in Google Drive, and that account's records will come here.") },
+            confirmButton = { TextButton(onClick = { vm.confirmSwitch() }) { Text("Merge and sync") } },
+            dismissButton = { TextButton(onClick = { vm.pendingSwitch.value = null }) { Text("Cancel") } },
+        )
+    }
     val context = LocalContext.current
     val deleting by vm.deleting.collectAsStateWithLifecycle()
 
@@ -191,7 +223,8 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
                         Text(p.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                var name by remember(p.name) { mutableStateOf(p.name) }
+                // Keyed by account, not name: saving a trimmed name must not reset what is being typed.
+                var name by remember(p.email) { mutableStateOf(p.name) }
                 OutlinedTextField(
                     name, { name = it }, enabled = !deleting,
                     label = { Text("Your name in Fynzo") },
@@ -200,7 +233,10 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                LaunchedEffect(name) { if (name.isNotBlank() && name != p.name) vm.setName(name.trim()) }
+                LaunchedEffect(name) {
+                    kotlinx.coroutines.delay(600) // save once typing pauses, not on every keystroke
+                    if (name.isNotBlank() && name.trim() != p.name) vm.setName(name.trim())
+                }
 
                 Panel {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +251,7 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
                             ?: if (syncOn) "Waiting for the first sync…" else "Sync is off.",
                         color = if (status != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (status?.contains("Sign in again") == true) Button(onClick = ::signIn) { Text("Sign in again") }
+                    if (status?.contains("Sign in again") == true) Button(onClick = ::signIn, enabled = !deleting) { Text("Sign in again") }
                     OutlinedButton(onClick = vm::syncNow, enabled = syncOn && !deleting) { Text("Sync now") }
                 }
                 TextButton(enabled = !deleting, onClick = vm::signOut) { Text("Sign out (keeps data on this phone)") }

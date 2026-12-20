@@ -101,11 +101,14 @@ class SettingsViewModel(private val app: FynzoApp) : ViewModel() {
         message.value = try {
             withContext(Dispatchers.IO) {
                 val json = exportBackup(app.db)
-                app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray()) }
+                (app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("File unavailable"))
+                    .use { it.write(json.toByteArray()) }
             }
             "Backup saved."
         } catch (e: IOException) {
             "Couldn't save the backup: ${e.message}"
+        } catch (e: SecurityException) {
+            "Couldn't save the backup: no permission for that file."
         }
     }
 

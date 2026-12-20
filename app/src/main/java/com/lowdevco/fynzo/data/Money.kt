@@ -23,8 +23,8 @@ fun parseAmount(text: String, currency: String): Long? = try {
 fun amountInputText(minor: Long, currency: String): String =
     BigDecimal.valueOf(minor, digits(currency)).toPlainString()
 
-/** 123456 -> "₹1,234.56" */
-fun formatAmount(minor: Long, currency: String, locale: Locale = Locale.getDefault()): String {
+/** 123456 -> "₹1,234.56". Rupees use Indian grouping (₹1,00,000) whatever the phone's language. */
+fun formatAmount(minor: Long, currency: String, locale: Locale = if (currency == "INR") Locale("en", "IN") else Locale.getDefault()): String {
     val d = digits(currency)
     return NumberFormat.getCurrencyInstance(locale).apply {
         this.currency = Currency.getInstance(currency)

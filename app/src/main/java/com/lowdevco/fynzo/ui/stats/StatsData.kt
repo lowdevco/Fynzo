@@ -30,7 +30,7 @@ fun periodStats(rows: List<TxnRow>, days: Int): PeriodStats {
         categories = expenses.groupBy { it.txn.categoryId }
             .map { (_, l) -> CategoryStat(l[0].categoryName ?: "Uncategorised", l[0].categoryColor, l.sumOf { it.txn.amount }, l.size) }
             .sortedByDescending { it.total },
-        accounts = expenses.groupBy { it.accountName }.map { (name, l) -> name to l.sumOf { it.txn.amount } }.sortedByDescending { it.second },
+        accounts = expenses.groupBy { it.txn.accountId }.map { (_, l) -> l[0].accountName to l.sumOf { it.txn.amount } }.sortedByDescending { it.second },
         biggest = expenses.sortedByDescending { it.txn.amount }.take(5),
     )
 }

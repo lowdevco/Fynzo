@@ -88,7 +88,7 @@ class V3FeaturesTest {
         assertEquals(mapOf("Bank" to 45_000L, "FD" to 55_000L), balances())
         assertEquals(0, db.txns().observe(0, 99999, null, null).first().count { it.txn.type != TxnType.TRANSFER }) // nothing is income/spending yet
 
-        db.accounts().closeFd("fd", balance = 55_000, received = 58_000, to = "bank", date = 20365)
+        db.accounts().closeFd("fd", received = 58_000, to = "bank", date = 20365)
         assertEquals(mapOf("Bank" to 103_000L, "FD" to 0L), balances())
         val income = db.txns().observe(0, 99999, null, null).first().filter { it.txn.type == TxnType.INCOME }
         assertEquals(listOf(3_000L), income.map { it.txn.amount }) // only the interest counts as income
@@ -96,9 +96,57 @@ class V3FeaturesTest {
         // Closing early for less than deposited records the shortfall as an expense.
         val fd2 = fd.copy(id = "fd2", name = "FD2")
         db.accounts().createFd(fd2, 20_000, from = null) // already open, not from a Fynzo account
-        db.accounts().closeFd("fd2", balance = 20_000, received = 19_500, to = "bank", date = 20365)
+        db.accounts().closeFd("fd2", received = 19_500, to = "bank", date = 20365)
         assertEquals(mapOf("Bank" to 122_500L, "FD" to 0L, "FD2" to 0L), balances())
         assertEquals(500L, db.txns().observe(0, 99999, null, null).first().single { it.txn.type == TxnType.EXPENSE }.txn.amount)
+    }
+
+    @Test fun doubleTapsCannotDoubleFdsJarsOrRepayments() = runBlocking {
+        db.accounts().upsert(Account(id = "bank", name = "Bank", type = AccountType.SAVINGS, openingBalance = 200_000))
+        val fd = Account(id = "fd", name = "FD", type = AccountType.FD, openingBalance = 0, startDate = 20000)
+        repeat(2) { db.accounts().createFd(fd, 100_000, from = "bank") }
+        db.accounts().createFd(fd.copy(id = "self"), 1_000, from = "self")
+        db.accounts().createFd(fd.copy(id = "zero"), 0, from = "bank")
+        db.accounts().createFd(fd.copy(id = "gone"), 1_000, from = "missing")
+        assertEquals(mapOf("Bank" to 100_000L, "FD" to 100_000L), balances())
+
+        repeat(2) { db.accounts().closeFd("fd", received = 107_000, to = "bank", date = 20365) }
+        db.accounts().closeFd("fd", received = 0, to = "bank", date = 20365)
+        assertEquals(mapOf("Bank" to 207_000L, "FD" to 0L), balances())
+
+        db.accounts().upsert(Account(id = "jar", name = "Jar", type = AccountType.GOAL, openingBalance = 1_000))
+        repeat(2) { db.accounts().withdraw(Txn(accountId = "jar", toAccountId = "bank", amount = 1_000, type = TxnType.TRANSFER, date = 20800)) }
+        assertEquals(0L, balances()["Jar"])
+
+        val debt = Debt(id = "d", person = "Asha", amount = 10_000, direction = DebtDirection.LENT, date = 20800, accountId = "bank")
+        db.debts().upsert(debt)
+        repeat(2) { db.debts().repay(DebtPayment(debtId = "d", amount = 10_000, date = 20801, accountId = "bank")) }
+        assertEquals(10_000L, db.debts().observeAll().first().single().repaid)
+    }
+
+    @Test fun balanceIgnoresTransfersWhoseOtherSideIsDeleted() = runBlocking {
+        db.accounts().upsert(Account(id = "bank", name = "Bank", type = AccountType.SAVINGS, openingBalance = 1_000))
+        db.accounts().upsert(Account(id = "jar", name = "Jar", type = AccountType.GOAL, openingBalance = 0, deletedAt = 5))
+        // A sync race: the jar arrived deleted but this transfer to it is still live.
+        db.txns().upsert(Txn(accountId = "bank", toAccountId = "jar", amount = 400, type = TxnType.TRANSFER, date = 20800))
+        assertEquals(mapOf("Bank" to 1_000L), balances())
+        assertEquals(emptyList<TxnRow>(), db.txns().observe(0, 99999, null, null).first())
+    }
+
+    @Test fun deletingALoanOrAccountPausesItsAutoAddEntries() = runBlocking {
+        db.accounts().upsert(Account(id = "bank", name = "Bank", type = AccountType.SAVINGS, openingBalance = 100_000))
+        db.accounts().upsert(Account(id = "loan", name = "Loan", type = AccountType.LOAN, openingBalance = -240_000))
+        db.subscriptions().upsert(Subscription(id = "emi", name = "EMI", amount = 20_000, cycle = Cycle.MONTHLY, nextDueDate = 20800,
+            accountId = "bank", loanAccountId = "loan", remaining = 12, autoAdd = true))
+        db.subscriptions().upsert(Subscription(id = "rent", name = "Rent", amount = 5_000, cycle = Cycle.MONTHLY, nextDueDate = 20800,
+            accountId = "bank", autoAdd = true))
+        db.accounts().delete("loan")
+        db.accounts().delete("bank")
+        db.subscriptions().runAutoAdd(20900)
+        val subs = db.subscriptions().observeAll().first().associateBy { it.id }
+        assertEquals(listOf(false, false), listOf(subs["emi"]!!.autoAdd, subs["rent"]!!.autoAdd))
+        assertEquals(12, subs["emi"]!!.remaining) // nothing burned
+        assertEquals(20800L, subs["rent"]!!.nextDueDate)
     }
 
     @Test fun jarTransfersAndDeletingAJarReturnsTheMoney() = runBlocking {

@@ -28,6 +28,7 @@ private val SYNC_ON = booleanPreferencesKey("sync_on")
 private val LAST_SYNC = longPreferencesKey("sync_last")
 private val SYNC_STATUS = stringPreferencesKey("sync_status")
 private val FORCE_PUSH = booleanPreferencesKey("sync_force_push")
+private val PREV_EMAIL = stringPreferencesKey("account_previous_email")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates")
 private val UPDATE_TAG = stringPreferencesKey("update_tag")
 private val UPDATE_URL = stringPreferencesKey("update_url")
@@ -54,6 +55,8 @@ class Settings(private val context: Context) {
     }
     val syncOn: Flow<Boolean> = context.store.data.map { it[SYNC_ON] ?: false }
     val lastSync: Flow<Long?> = context.store.data.map { it[LAST_SYNC] }
+    /** The account this phone used before signing out, to warn before merging into another one. */
+    val previousEmail: Flow<String?> = context.store.data.map { it[PREV_EMAIL] }
     /** Why the last sync didn't finish, in words for the user; null when it worked. */
     val syncStatus: Flow<String?> = context.store.data.map { it[SYNC_STATUS] }
     /** After a restore, the next sync replaces the Drive copy instead of merging old rows back in. */
@@ -67,15 +70,18 @@ class Settings(private val context: Context) {
     }
 
     suspend fun signedIn(email: String, googleName: String) = context.store.edit {
-        if (it[EMAIL] != email) { it.remove(DISPLAY_NAME); it.remove(FORCE_PUSH) }
+        // A pending restore push and the last-sync time belong to the account they were made with.
+        if (!(it[EMAIL] ?: it[PREV_EMAIL]).equals(email, ignoreCase = true)) { it.remove(DISPLAY_NAME); it.remove(FORCE_PUSH); it.remove(LAST_SYNC) }
+        it.remove(PREV_EMAIL)
         it[EMAIL] = email
         it[GOOGLE_NAME] = googleName
         it[SYNC_ON] = true
         it.remove(SYNC_STATUS)
     }
     suspend fun signOut() = context.store.edit {
+        // FORCE_PUSH survives: signing back into the same account must still push a restored backup.
+        it[EMAIL]?.let { e -> it[PREV_EMAIL] = e }
         for (k in listOf(EMAIL, GOOGLE_NAME, DISPLAY_NAME, LAST_SYNC, SYNC_STATUS)) it.remove(k)
-        it.remove(FORCE_PUSH)
         it[SYNC_ON] = false
     }
     suspend fun setDisplayName(name: String) = context.store.edit { it[DISPLAY_NAME] = name }
@@ -86,8 +92,14 @@ class Settings(private val context: Context) {
         it.remove(SYNC_STATUS)
     }
     suspend fun setSyncOn(on: Boolean) = context.store.edit { it[SYNC_ON] = on }
-    suspend fun synced(time: Long) = context.store.edit { it[LAST_SYNC] = time; it.remove(SYNC_STATUS); it[FORCE_PUSH] = false }
-    suspend fun setSyncStatus(text: String?) = context.store.edit { if (text == null) it.remove(SYNC_STATUS) else it[SYNC_STATUS] = text }
+    /** Ignored if the user signed out, switched account or turned sync off while that sync ran. */
+    suspend fun synced(time: Long, email: String) = context.store.edit {
+        if (it[EMAIL] == email && it[SYNC_ON] == true) { it[LAST_SYNC] = time; it.remove(SYNC_STATUS); it[FORCE_PUSH] = false }
+    }
+    suspend fun setSyncStatus(text: String?, email: String? = null) = context.store.edit {
+        if (email != null && (it[EMAIL] != email || it[SYNC_ON] != true)) return@edit
+        if (text == null) it.remove(SYNC_STATUS) else it[SYNC_STATUS] = text
+    }
     suspend fun setForcePush(on: Boolean) = context.store.edit { it[FORCE_PUSH] = on }
     suspend fun setCheckUpdates(on: Boolean) = context.store.edit { it[CHECK_UPDATES] = on }
     suspend fun updateFound(update: AvailableUpdate?, time: Long) = context.store.edit {
