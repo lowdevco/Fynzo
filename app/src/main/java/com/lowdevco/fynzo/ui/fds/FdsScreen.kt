@@ -56,6 +56,7 @@ import com.lowdevco.fynzo.data.parseRate
 import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.ui.DateField
 import com.lowdevco.fynzo.ui.DayFormat
+import com.lowdevco.fynzo.ui.AccountBadge
 import com.lowdevco.fynzo.ui.DropdownField
 import com.lowdevco.fynzo.ui.MoveMoneyDialog
 import com.lowdevco.fynzo.ui.appCurrency
@@ -100,6 +101,7 @@ private data class Close(override val fd: AccountWithBalance) : Action
 fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsViewModel.Factory)) {
     val all by vm.all.collectAsStateWithLifecycle()
     val flows by vm.flows.collectAsStateWithLifecycle()
+    val askNotifications = com.lowdevco.fynzo.ui.rememberAskNotifications()
     val fds = all.filter { it.account.type == AccountType.FD }
     val everyday = all.filter { it.account.type.isEveryday }.map { it.account }
     // Saving from a credit card would be borrowing; it can't fund an FD.
@@ -110,18 +112,17 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
     var action by remember { mutableStateOf<Action?>(null) }
     val cur = appCurrency
     val today = today()
+    val add = { editing = Account(name = "", type = AccountType.FD, openingBalance = 0, currency = cur, startDate = today) }
 
     Scaffold(
-        topBar = { PageHeader("Fixed deposits", onBack, action = "Add", onAction = {
-            editing = Account(name = "", type = AccountType.FD, openingBalance = 0, currency = cur, startDate = today)
-        }) },
+        topBar = { PageHeader("Fixed deposits", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
                 val open = fds.filter { it.balance > 0 }
                 if (fds.isEmpty()) {
-                    EmptyPanel("No fixed deposits", "Tap Add to track interest and maturity. Estimates use quarterly compounding.", com.lowdevco.fynzo.R.drawable.ic_fds)
-                } else Summary("Estimated value today", formatAmount(open.sumOf { fdValue(it.account, flows, today) }, cur))
+                    EmptyPanel("No fixed deposits", "Track interest and maturity. Estimates use quarterly compounding.", com.lowdevco.fynzo.R.drawable.ic_fds, "Add a fixed deposit", add)
+                } else Summary("Estimated value today", open.sumOf { fdValue(it.account, flows, today) }, cur)
             }
             items(fds, key = { it.account.id }) { row ->
                 val fd = row.account
@@ -175,6 +176,7 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
             heroSubtitle = if (closed) "Fixed deposit closed" else "Estimated value today",
             heroColor = if (closed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
             badge = if (closed) "Closed" else "Fixed Deposit",
+            icon = { AccountBadge(fd, 56.dp) },
             details = buildList {
                 add("Deposited" to formatAmount(row.balance.coerceAtLeast(0), cur))
                 fd.interestRate?.let { add("Interest rate" to "${amountInputText(it.toLong(), "INR")}% p.a.") }
@@ -208,8 +210,8 @@ fun FdsScreen(onBack: () -> Unit, vm: FdsViewModel = viewModel(factory = FdsView
             isNew = fds.none { it.account.id == fd.id },
             accounts = funding,
             onDismiss = { editing = null },
-            onCreate = { newFd, amount, from -> vm.create(newFd, amount, from); editing = null },
-            onSave = { vm.save(it); editing = null },
+            onCreate = { newFd, amount, from -> vm.create(newFd, amount, from); if (newFd.maturityDate != null) askNotifications(); editing = null },
+            onSave = { vm.save(it); if (it.maturityDate != null) askNotifications(); editing = null },
             onDelete = { vm.delete(fd.id); editing = null },
         )
     }
@@ -290,6 +292,7 @@ private fun FdDialog(
                 selected = from,
                 optionLabel = { it?.name ?: "Already open (not from a Fynzo account)" },
                 onSelect = { from = it },
+                optionIcon = { AccountBadge(it) },
             )
         }
         OutlinedTextField(
@@ -348,7 +351,7 @@ private fun CloseDialog(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
         )
-        DropdownField("Paid into", accounts, to, { it?.name ?: "Choose account" }, { to = it })
+        DropdownField("Paid into", accounts, to, { it?.name ?: "Choose account" }, { to = it }, optionIcon = { AccountBadge(it) })
         received?.let {
             val diff = it - fd.balance
             Text(

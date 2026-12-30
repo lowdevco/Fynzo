@@ -83,8 +83,9 @@ class V2FeaturesTest {
         // Not auto-add: untouched.
         db.subscriptions().upsert(Subscription(name = "Manual", amount = 50, cycle = Cycle.MONTHLY, nextDueDate = 20700, accountId = bank.id))
 
-        db.subscriptions().runAutoAdd(today = 20800)
-        db.subscriptions().runAutoAdd(today = 20800) // running twice must not double-add
+        val added = db.subscriptions().runAutoAdd(today = 20800)
+        assertEquals(mapOf("Pay" to List(4) { 1_000L }, "EMI" to List(2) { 300L }), added.groupBy({ it.first.name }, { it.second }))
+        assertEquals(0, db.subscriptions().runAutoAdd(today = 20800).size) // running twice must not double-add
 
         val txns = db.txns().observe(0, 99999, null, null).first()
         assertEquals(4, txns.count { it.txn.note == "Pay" && it.txn.type == TxnType.INCOME && it.txn.categoryId == SALARY_CATEGORY_ID })

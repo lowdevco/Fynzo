@@ -52,10 +52,12 @@ class UpcomingViewModel(db: FynzoDatabase) : ViewModel() {
     val days = MutableStateFlow(30)
     val inputs = combine(
         db.subscriptions().observeAll(), db.accounts().observeWithBalance(), db.debts().observeAll(), db.txns().observeFdFlows(),
-    ) { recurring, accounts, debts, fdFlows ->
+        db.txns().observe(LocalDate.now().toEpochDay() - 62, Long.MAX_VALUE, null, null),
+    ) { recurring, accounts, debts, fdFlows, recent ->
+        val txns = recent.map { it.txn }
         UpcomingInputs(
             balance = accounts.filter { it.account.type.isEveryday }.sumOf { it.balance },
-            build = { money, until -> upcomingItems(LocalDate.now().toEpochDay(), until, recurring, accounts, debts, fdFlows, money) },
+            build = { money, until -> upcomingItems(LocalDate.now().toEpochDay(), until, recurring, accounts, debts, fdFlows, txns, money) },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UpcomingInputs())
 
@@ -77,6 +79,9 @@ fun UpcomingScreen(onBack: () -> Unit, vm: UpcomingViewModel = viewModel(factory
         topBar = { PageHeader("Upcoming", onBack) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
+            if (items.isNotEmpty()) item {
+                com.lowdevco.fynzo.ui.RemindersBlockedNotice(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            }
             item {
                 val ranges = listOf(7, 30, 90)
                 Segments(ranges.map { "$it days" }, ranges.indexOf(days), Modifier.padding(horizontal = 16.dp)) {

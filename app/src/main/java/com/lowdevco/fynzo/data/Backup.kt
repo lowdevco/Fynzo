@@ -107,11 +107,13 @@ internal fun validateTables(db: FynzoDatabase, root: JSONObject): JSONObject {
         val rows = tables.optJSONArray(table) ?: invalid()
         val omitted = buildSet {
             if (table == "accounts") {
+                if (version < 9) add("color")
                 if (version < 7) addAll(listOf("loanTotal", "loanMonths"))
                 if (version < 2) addAll(listOf("statementDay", "dueDay"))
                 if (version < 3) addAll(listOf("creditLimit", "securedByFdId", "fdLimitPercent",
                     "interestRate", "startDate", "maturityDate", "targetAmount", "deadline"))
             }
+            if (table == "categories" && version < 8) add("icon")
             if (table == "subscriptions") {
                 if (version < 2) addAll(listOf("type", "categoryId", "remaining", "autoAdd"))
                 if (version < 4) add("totalPayments")

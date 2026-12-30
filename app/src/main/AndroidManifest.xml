@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optional fingerprint unlock (Privacy). Android checks the fingerprint; Fynzo never sees it. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Only for Google Drive sync and the update check; Fynzo works fully offline without it. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -40,6 +42,19 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_quick_add_info" />
         </receiver>
+        <receiver
+            android:name=".SummaryWidget"
+            android:exported="false"
+            android:label="@string/widget_summary_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_summary_info" />
+        </receiver>
+
+        <receiver android:name=".work.PaidReceiver" android:exported="false" />
     </application>
 
 </manifest>

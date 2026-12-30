@@ -4,7 +4,10 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,30 +15,48 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.lowdevco.fynzo.R
+import com.lowdevco.fynzo.ui.FynzoFormDialog
+import com.lowdevco.fynzo.ui.InsetDivider
+import com.lowdevco.fynzo.ui.InsetGroup
+import com.lowdevco.fynzo.ui.categories.CategoryIcons
+import com.lowdevco.fynzo.ui.categories.IconBadge
 import com.lowdevco.fynzo.ui.PageHeader
 import com.lowdevco.fynzo.ui.ProfileAvatar
 import com.lowdevco.fynzo.ui.Panel
 import kotlinx.coroutines.flow.first
 import com.lowdevco.fynzo.ui.PageColumn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -147,7 +168,7 @@ class ProfileViewModel(private val app: FynzoApp) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory = ProfileViewModel.Factory)) {
+fun ProfileScreen(onBack: () -> Unit, onPrivacy: () -> Unit, vm: ProfileViewModel = viewModel(factory = ProfileViewModel.Factory)) {
     val profile by vm.profile.collectAsStateWithLifecycle()
     val syncOn by vm.syncOn.collectAsStateWithLifecycle()
     val lastSync by vm.lastSync.collectAsStateWithLifecycle()
@@ -182,6 +203,36 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
             .addOnFailureListener { vm.signInFailed(it.message) }
     }
 
+    val uriHandler = LocalUriHandler.current
+    fun open(url: String) { runCatching { uriHandler.openUri(url) } } // no browser installed: nothing to open
+    var renaming by remember { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
+    if (signingOut) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { signingOut = false },
+        title = { Text("Sign out?") },
+        text = { Text("Your records stay on this phone and in your Google Drive. New changes won't be backed up until you sign in again.") },
+        confirmButton = { TextButton(onClick = { signingOut = false; vm.signOut() }) { Text("Sign out") } },
+        dismissButton = { TextButton(onClick = { signingOut = false }) { Text("Cancel") } },
+    )
+    if (renaming) profile?.let { current ->
+        var name by remember { mutableStateOf(current.name) }
+        FynzoFormDialog(
+            title = "Your name",
+            confirmEnabled = name.isNotBlank(),
+            onDismiss = { renaming = false },
+            onConfirm = { vm.setName(name.trim()); renaming = false },
+        ) {
+            OutlinedTextField(
+                name, { name = it },
+                label = { Text("Your name in Fynzo") },
+                supportingText = { Text("Only changes it here, not in your Google account.") },
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
     Scaffold(
         topBar = { PageHeader("Profile & sync", onBack, showProfile = false) },
     ) { padding ->
@@ -211,57 +262,89 @@ fun ProfileScreen(onBack: () -> Unit, vm: ProfileViewModel = viewModel(factory =
                     }
                 }
             } else {
-                Panel {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ProfileAvatar(64.dp)
-                        Spacer(Modifier.height(2.dp))
-                        Text(p.name, style = MaterialTheme.typography.titleLarge)
-                        Text(p.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                // Keyed by account, not name: saving a trimmed name must not reset what is being typed.
-                var name by remember(p.email) { mutableStateOf(p.name) }
-                OutlinedTextField(
-                    name, { name = it }, enabled = !deleting,
-                    label = { Text("Your name in Fynzo") },
-                    supportingText = { Text("Only changes it here, not in your Google account.") },
-                    singleLine = true,
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                LaunchedEffect(name) {
-                    kotlinx.coroutines.delay(600) // save once typing pauses, not on every keystroke
-                    if (name.isNotBlank() && name.trim() != p.name) vm.setName(name.trim())
-                }
-
-                Panel {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape).padding(5.dp)) { ProfileAvatar(88.dp) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Sync with Google Drive", style = MaterialTheme.typography.titleMedium)
-                            Text("Automatic whenever you're online. Offline, everything still works.", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(48.dp)) // keeps the name centred beside the edit button
+                        Text(p.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { renaming = true }, enabled = !deleting) {
+                            Icon(Icons.Filled.Edit, "Edit name", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Switch(enabled = !deleting, checked = syncOn, onCheckedChange = vm::setSyncOn)
                     }
-                    Text(
-                        status ?: lastSync?.let { "Last synced ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))}" }
-                            ?: if (syncOn) "Waiting for the first sync…" else "Sync is off.",
-                        color = if (status != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (status?.contains("Sign in again") == true) Button(onClick = ::signIn, enabled = !deleting) { Text("Sign in again") }
-                    OutlinedButton(onClick = vm::syncNow, enabled = syncOn && !deleting) { Text("Sync now") }
+                    Text(p.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(enabled = !deleting, onClick = vm::signOut) { Text("Sign out (keeps data on this phone)") }
-                Text(
-                    "You can also remove Fynzo's access any time at myaccount.google.com/connections.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                InsetGroup("Sync") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        IconBadge(painterResource(R.drawable.ic_recurring), MaterialTheme.colorScheme.primary, 36.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text("Google Drive sync", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                when {
+                                    !syncOn -> "Off. New changes stay only on this phone."
+                                    else -> status ?: lastSync?.let { "Last synced ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))}" }
+                                        ?: "Waiting for the first sync…"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (syncOn && status != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(enabled = !deleting, checked = syncOn, onCheckedChange = vm::setSyncOn,
+                            modifier = Modifier.semantics { contentDescription = "Google Drive sync" })
+                    }
+                    if (syncOn) {
+                        InsetDivider()
+                        val signInAgain = status?.contains("Sign in again") == true
+                        TextButton(onClick = { if (signInAgain) signIn() else vm.syncNow() }, enabled = !deleting,
+                            modifier = Modifier.fillMaxWidth().padding(4.dp)) { Text(if (signInAgain) "Sign in again" else "Sync now") }
+                    }
+                }
             }
+            InsetGroup("Privacy") {
+                LinkRow("lock", "App lock", "Optional PIN and fingerprint", onPrivacy)
+                InsetDivider()
+                if (p != null) {
+                    LinkRow("family", "Google account access", "See or remove what Fynzo can use") { open("https://myaccount.google.com/connections") }
+                    InsetDivider()
+                }
+                LegalLinks()
+            }
+            if (p != null) TextButton(
+                enabled = !deleting, onClick = { signingOut = true },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+            ) { Text("Sign out", style = MaterialTheme.typography.bodySmall) }
             message?.let { Text(it) }
         }
+    }
+}
+
+/** Privacy policy and terms, as rows for an [InsetGroup]. */
+@Composable
+internal fun LegalLinks() {
+    val uriHandler = LocalUriHandler.current
+    LinkRow("insurance", "Privacy policy") { runCatching { uriHandler.openUri("https://lowdevco.github.io/Fynzo/privacy/") } }
+    InsetDivider()
+    LinkRow("bills", "Terms of use") { runCatching { uriHandler.openUri("https://lowdevco.github.io/Fynzo/terms/") } }
+}
+
+/** A row that opens another page. [icon] is a key of [CategoryIcons], or "lock". */
+@Composable
+internal fun LinkRow(icon: String, title: String, detail: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        IconBadge(CategoryIcons[icon]?.let { rememberVectorPainter(it) } ?: painterResource(R.drawable.ic_fingerprint), MaterialTheme.colorScheme.primary, 36.dp)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
     }
 }

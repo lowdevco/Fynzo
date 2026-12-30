@@ -36,6 +36,36 @@ class CreditCardTest {
     }
 }
 
+class CardBillTest {
+    private fun day(m: Int, d: Int) = LocalDate.of(2026, m, d).toEpochDay()
+    private val account = Account(id = "c", name = "Card", type = AccountType.CREDIT, openingBalance = 0, statementDay = 1, dueDay = 19, createdAt = 0)
+    private fun spent(amount: Long, on: Long) = Txn(accountId = "c", amount = amount, type = TxnType.EXPENSE, date = on)
+
+    @Test fun unpaidBillStaysOverdueUntilCovered() {
+        val txns = listOf(spent(5000, day(11, 25)), spent(300, day(12, 10))) // billed 1 Dec; the second one 1 Jan
+        val jan19 = LocalDate.of(2027, 1, 19).toEpochDay()
+        fun bills(balance: Long, today: Long) = cardBills(AccountWithBalance(account, balance), txns, today)
+        assertEquals(listOf(CardBill(day(12, 19), 5300)), bills(-5300, day(12, 19))) // due today: not overdue yet
+        assertEquals(listOf(CardBill(day(12, 19), 5000), CardBill(jan19, 300)), bills(-5300, day(12, 22)))
+        assertEquals(listOf(CardBill(day(12, 19), 1000), CardBill(jan19, 300)), bills(-1300, day(12, 22))) // part paid
+        assertEquals(listOf(CardBill(jan19, 300)), bills(-300, day(12, 22))) // paid
+        assertEquals(listOf(CardBill(jan19, 300)), bills(-300, day(12, 18))) // paid early: nothing due tomorrow
+        assertEquals(emptyList<CardBill>(), bills(0, day(12, 22)))
+    }
+
+    @Test fun cardAddedAfterTheDueDateIsNotOverdue() {
+        val added = java.time.Instant.parse("2026-12-21T12:00:00Z").toEpochMilli()
+        val bills = cardBills(AccountWithBalance(account.copy(createdAt = added), -5000), emptyList(), day(12, 22))
+        assertEquals(listOf(LocalDate.of(2027, 1, 19).toEpochDay()), bills.map { it.due })
+    }
+
+    @Test fun withoutStatementDayRecentSpendingIsNotOverdue() {
+        val card = AccountWithBalance(account.copy(statementDay = null), -800)
+        val bills = cardBills(card, listOf(spent(800, day(12, 10))), day(12, 22))
+        assertEquals(listOf(CardBill(LocalDate.of(2027, 1, 19).toEpochDay(), 800)), bills)
+    }
+}
+
 class RolloverTest {
     @Test fun carriesOnlyUnusedAmounts() {
         val rows = listOf(

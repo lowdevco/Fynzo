@@ -85,6 +85,7 @@ private data class TakeOut(override val jar: AccountWithBalance) : Move
 @Composable
 fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsViewModel.Factory)) {
     val all by vm.all.collectAsStateWithLifecycle()
+    val askNotifications = com.lowdevco.fynzo.ui.rememberAskNotifications()
     val jars = all.filter { it.account.type == AccountType.GOAL }
     val everyday = all.filter { it.account.type.isEveryday }.map { it.account }
     var viewing by remember { mutableStateOf<AccountWithBalance?>(null) }
@@ -92,17 +93,16 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
     var deletingJar by remember { mutableStateOf<Account?>(null) }
     var moving by remember { mutableStateOf<Move?>(null) }
     val cur = appCurrency
+    val add = { editing = Account(name = "", type = AccountType.GOAL, openingBalance = 0, currency = cur) }
 
     Scaffold(
-        topBar = { PageHeader("Savings Jars", onBack, action = "Add", onAction = {
-            editing = Account(name = "", type = AccountType.GOAL, openingBalance = 0, currency = cur)
-        }) },
+        topBar = { PageHeader("Savings Jars", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
                 if (jars.isEmpty()) {
-                    EmptyPanel("Start a savings jar", "Tap Add to set a goal. Money in jars stays separate from your spending balance.", com.lowdevco.fynzo.R.drawable.ic_jars)
-                } else Summary("Saved in jars", formatAmount(jars.sumOf { it.balance }, cur))
+                    EmptyPanel("Start a savings jar", "Set a goal and fill it over time. Money in jars stays separate from your spending balance.", com.lowdevco.fynzo.R.drawable.ic_jars, "Create a jar", add)
+                } else Summary("Saved in jars", jars.sumOf { it.balance }, cur)
             }
             items(jars, key = { it.account.id }) { row -> JarCard(row, { viewing = row }, { moving = AddTo(row) }, { moving = TakeOut(row) }) }
         }
@@ -121,6 +121,7 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
             } ?: "Savings jar",
             heroColor = MaterialTheme.colorScheme.primary,
             badge = "Savings Jar",
+            icon = { com.lowdevco.fynzo.ui.AccountBadge(jar, 56.dp) },
             details = buildList {
                 add("Saved" to formatAmount(saved, cur))
                 target?.takeIf { it > 0 }?.let {
@@ -151,7 +152,7 @@ fun JarsScreen(onBack: () -> Unit, vm: JarsViewModel = viewModel(factory = JarsV
             jar = jar,
             isNew = jars.none { it.account.id == jar.id },
             onDismiss = { editing = null },
-            onSave = { vm.save(it); editing = null },
+            onSave = { vm.save(it); if (it.deadline != null || it.targetAmount != null) askNotifications(); editing = null },
             onDelete = { vm.delete(jar.id); editing = null },
         )
     }

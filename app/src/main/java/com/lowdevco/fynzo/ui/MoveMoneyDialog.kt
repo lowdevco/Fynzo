@@ -62,6 +62,7 @@ fun MoveMoneyDialog(
             selected = account,
             optionLabel = { it?.name ?: "Choose account" },
             onSelect = { account = it },
+            optionIcon = { AccountBadge(it) },
         )
         Text(
             note ?: "Recorded as a transfer ${if (into) "into" else "out of"} ${target.name}. It doesn't count as spending or income.",

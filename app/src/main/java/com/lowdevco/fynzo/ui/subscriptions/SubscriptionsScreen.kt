@@ -69,6 +69,7 @@ import com.lowdevco.fynzo.data.isEveryday
 import com.lowdevco.fynzo.ui.appCurrency
 import com.lowdevco.fynzo.ui.DateField
 import com.lowdevco.fynzo.ui.DayFormat
+import com.lowdevco.fynzo.ui.AccountBadge
 import com.lowdevco.fynzo.ui.DropdownField
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
@@ -136,20 +137,20 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
         if (subs.isNotEmpty() && Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    val add = {
+        editing = Subscription(name = "", amount = 0, cycle = Cycle.MONTHLY, nextDueDate = today, accountId = accounts.firstOrNull()?.id)
+    }
+
     Scaffold(
-        topBar = { PageHeader("Recurring", onBack, action = "Add", onAction = {
-            editing = Subscription(
-                                name = "", amount = 0, cycle = Cycle.MONTHLY,
-                                nextDueDate = today, accountId = accounts.firstOrNull()?.id,
-                            )
-        }) },
+        topBar = { PageHeader("Recurring", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             if (subs.isEmpty()) {
                 item {
-                    EmptyPanel("No recurring entries", "Tap Add to schedule a bill, income or EMI and choose reminders or automatic recording.", com.lowdevco.fynzo.R.drawable.ic_recurring)
+                    EmptyPanel("No recurring entries", "Schedule a bill, income or EMI and choose reminders or automatic recording.", com.lowdevco.fynzo.R.drawable.ic_recurring, "Add a recurring entry", add)
                 }
             } else {
+                item { com.lowdevco.fynzo.ui.RemindersBlockedNotice(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
                 item {
                     val bills = active.filter { it.type == TxnType.EXPENSE }.sumOf { monthlyCost(it.dueAmount(), it.cycle) }
                     val income = active.filter { it.type == TxnType.INCOME }.sumOf { monthlyCost(it.dueAmount(), it.cycle) }
@@ -215,6 +216,7 @@ fun SubscriptionsScreen(onBack: () -> Unit, vm: SubscriptionsViewModel = viewMod
             heroSubtitle = if (done) "Paid off" else "${s.cycle.label} · Next ${LocalDate.ofEpochDay(s.nextDueDate).format(DayFormat)}",
             heroColor = if (s.type == TxnType.INCOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             badge = s.kind.label,
+            icon = { com.lowdevco.fynzo.ui.categories.IconBadge(androidx.compose.ui.res.painterResource(com.lowdevco.fynzo.R.drawable.ic_recurring), MaterialTheme.colorScheme.primary, 56.dp) },
             badgeColor = if (s.type == TxnType.INCOME) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             details = buildList {
                 add("Type" to s.kind.label)
@@ -391,6 +393,7 @@ private fun SubscriptionDialog(
                 options = listOf<Account?>(null) + loans,
                 selected = linked,
                 optionLabel = { it?.name ?: "None (count EMIs as spending)" },
+                optionIcon = { AccountBadge(it) },
                 onSelect = { loan ->
                     if (loan?.id != loanId) {
                         loanId = loan?.id
@@ -480,6 +483,7 @@ private fun SubscriptionDialog(
             selected = accounts.find { it.id == accountId },
             optionLabel = { it?.name ?: "No account (don't record transactions)" },
             onSelect = { accountId = it?.id },
+            optionIcon = { AccountBadge(it) },
         )
         if (!hasSource) Text("Choose Paid from to record future loan payments.", color = MaterialTheme.colorScheme.error)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

@@ -89,14 +89,14 @@ fun NetWorthScreen(onBack: () -> Unit, vm: NetWorthViewModel = viewModel(factory
     var editing by remember { mutableStateOf<Asset?>(null) }
     var deletingAsset by remember { mutableStateOf<Asset?>(null) }
 
+    val add = { editing = Asset(name = "", kind = AssetKind.MUTUAL_FUND, value = 0) }
+
     Scaffold(
-        topBar = { PageHeader("Net worth", onBack, action = "Add", onAction = {
-            editing = Asset(name = "", kind = AssetKind.MUTUAL_FUND, value = 0)
-        }) },
+        topBar = { PageHeader("Net worth", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
-                com.lowdevco.fynzo.ui.Summary("Net worth", formatAmount(nw.total, appCurrency))
+                com.lowdevco.fynzo.ui.Summary("Net worth", nw.total, appCurrency)
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     com.lowdevco.fynzo.ui.InsetGroup("Breakdown") {
                         val lines = listOf(
@@ -122,7 +122,7 @@ fun NetWorthScreen(onBack: () -> Unit, vm: NetWorthViewModel = viewModel(factory
             }
             if (assets.isEmpty()) {
                 item {
-                    EmptyPanel("No investments yet", "Tap Add to record stocks, gold or property. Track deposits under Fixed deposits.", com.lowdevco.fynzo.R.drawable.ic_networth)
+                    EmptyPanel("No investments yet", "Record stocks, gold or property. Track deposits under Fixed deposits.", com.lowdevco.fynzo.R.drawable.ic_networth, "Add an investment", add)
                 }
             }
             items(assets, key = { it.id }) { a ->
@@ -142,6 +142,7 @@ fun NetWorthScreen(onBack: () -> Unit, vm: NetWorthViewModel = viewModel(factory
             heroValue = formatAmount(asset.value, appCurrency),
             heroSubtitle = asset.kind.label,
             badge = asset.kind.label,
+            icon = { com.lowdevco.fynzo.ui.categories.IconBadge(androidx.compose.ui.res.painterResource(com.lowdevco.fynzo.R.drawable.ic_networth), MaterialTheme.colorScheme.primary, 56.dp) },
             details = listOf(
                 "Name" to asset.name,
                 "Type" to asset.kind.label,

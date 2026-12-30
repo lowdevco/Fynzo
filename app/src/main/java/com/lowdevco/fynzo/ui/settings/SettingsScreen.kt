@@ -60,6 +60,9 @@ import com.lowdevco.fynzo.data.ThemeMode
 import com.lowdevco.fynzo.data.exportBackup
 import com.lowdevco.fynzo.data.restoreBackup
 import com.lowdevco.fynzo.sync.SyncWorker
+import com.lowdevco.fynzo.work.ReminderWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import com.lowdevco.fynzo.data.AlertType
 import com.lowdevco.fynzo.update.checkForUpdate
 import androidx.compose.material3.Switch
 import androidx.compose.ui.Alignment
@@ -93,6 +96,14 @@ class SettingsViewModel(private val app: FynzoApp) : ViewModel() {
     fun checkNow() = viewModelScope.launch {
         updateMessage.value = "Checking…"
         updateMessage.value = withContext(Dispatchers.IO) { checkForUpdate(app, force = true) }
+    }
+
+    val alertsOn = app.settings.alertsOn.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AlertType.entries.toSet())
+    val reminderMinute = app.settings.reminderMinute.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 9 * 60)
+    fun setAlert(type: AlertType, on: Boolean) = viewModelScope.launch { app.settings.setAlert(type, on) }
+    fun setReminderMinute(minute: Int) = viewModelScope.launch {
+        app.settings.setReminderMinute(minute)
+        ReminderWorker.schedule(app, ExistingPeriodicWorkPolicy.UPDATE)
     }
 
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { app.settings.setTheme(mode) }
@@ -238,6 +249,7 @@ fun SettingsScreen(onBack: () -> Unit, vm: SettingsViewModel = viewModel(factory
                 Text("Theme", style = MaterialTheme.typography.titleMedium)
                 Segments(ThemeMode.entries.map { it.label }, theme.ordinal) { vm.setTheme(ThemeMode.entries[it]) }
             }
+            NotificationSettings(vm)
             Panel {
                 Text("Backup", style = MaterialTheme.typography.titleMedium)
                 Text(

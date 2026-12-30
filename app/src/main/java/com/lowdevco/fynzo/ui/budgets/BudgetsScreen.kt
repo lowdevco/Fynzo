@@ -73,7 +73,7 @@ import com.lowdevco.fynzo.ui.appCurrency
 import com.lowdevco.fynzo.ui.DropdownField
 import com.lowdevco.fynzo.ui.MonthFormat
 import com.lowdevco.fynzo.ui.MonthSwitcher
-import com.lowdevco.fynzo.ui.categories.ColorDot
+import com.lowdevco.fynzo.ui.categories.CategoryBadge
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -127,18 +127,19 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
     val month by vm.month.collectAsStateWithLifecycle()
     val rollover by vm.rollover.collectAsStateWithLifecycle()
     val carry by vm.carry.collectAsStateWithLifecycle()
+    val askNotifications = com.lowdevco.fynzo.ui.rememberAskNotifications()
     var viewing by remember { mutableStateOf<BudgetRow?>(null) }
     var editing by remember { mutableStateOf<Budget?>(null) }
     var deletingBudget by remember { mutableStateOf<BudgetRow?>(null) }
     // Expense categories that don't have a budget this month yet.
     val free = categories.filter { c -> c.type == CategoryType.EXPENSE && rows.orEmpty().none { it.budget.categoryId == c.id } }
 
+    // Wait for this month's rows: before they load every category looks free and Save would overwrite a budget.
+    val add = if (rows == null || free.isEmpty()) null else ({ editing = Budget(categoryId = free.first().id, amount = 0, month = month.key()) })
+
     Scaffold(
         topBar = { PageHeader("Budgets", action = "New budget",
-            // Wait for this month's rows: before they load every category looks free and Save would overwrite a budget.
-            onAction = if (rows == null || free.isEmpty()) null else ({
-                editing = Budget(categoryId = free.first().id, amount = 0, month = month.key())
-            })) },
+            onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { MonthSwitcher(month) { vm.month.value = it } }
@@ -173,7 +174,8 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
                 loadedRows.isEmpty() -> {
                     item {
                         EmptyPanel("No budgets for ${month.format(MonthFormat)}",
-                            "Choose New budget to set a monthly limit for a category.", com.lowdevco.fynzo.R.drawable.ic_budgets)
+                            "Set a monthly limit for a category and see what is left as you spend.", com.lowdevco.fynzo.R.drawable.ic_budgets,
+                            if (add != null) "Set a budget" else null, add ?: {})
                         FilledTonalButton(
                             onClick = vm::copyFromLastMonth,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -190,8 +192,7 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
                                 loadedRows.forEachIndexed { idx, row ->
                                     if (idx > 0) com.lowdevco.fynzo.ui.InsetDivider()
                                     BudgetRowItem(
-                                        name = row.categoryName,
-                                        color = row.categoryColor,
+                                        row = row,
                                         spent = row.spent,
                                         limit = row.budget.amount + (carry[row.budget.categoryId] ?: 0),
                                         carried = carry[row.budget.categoryId] ?: 0,
@@ -217,6 +218,7 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
             heroSubtitle = if (over) "${formatAmount(row.spent - limit, cur)} over budget" else "${formatAmount(limit - row.spent, cur)} remaining",
             heroColor = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             badge = if (over) "Over budget" else "On track",
+            icon = { CategoryBadge(row.categoryColor, row.categoryIcon, row.budget.categoryId, 56.dp) },
             badgeColor = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             details = listOf(
                 "Category" to row.categoryName,
@@ -246,7 +248,7 @@ fun BudgetsScreen(vm: BudgetsViewModel = viewModel(factory = BudgetsViewModel.Fa
             existing = rows.orEmpty().find { it.budget.id == budget.id },
             choices = free,
             onDismiss = { editing = null },
-            onSave = { vm.save(it); editing = null },
+            onSave = { vm.save(it); askNotifications(); editing = null },
             onDelete = { vm.delete(budget.id); editing = null },
         )
     }
@@ -306,16 +308,14 @@ private fun BudgetHeroCard(spent: Long, limit: Long) {
 }
 
 @Composable
-private fun BudgetRowItem(name: String, color: Int?, spent: Long, limit: Long, modifier: Modifier = Modifier, carried: Long = 0) {
+private fun BudgetRowItem(row: BudgetRow, spent: Long, limit: Long, modifier: Modifier = Modifier, carried: Long = 0) {
     val over = spent > limit
     val colors = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (color != null) {
-                ColorDot(color, Modifier.size(11.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            CategoryBadge(row.categoryColor, row.categoryIcon, row.budget.categoryId, 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Text(row.categoryName, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(
                 "${formatAmount(spent, appCurrency)} / ${formatAmount(limit, appCurrency)}",
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
@@ -366,6 +366,7 @@ private fun BudgetDialog(
                 selected = choices.find { it.id == categoryId },
                 optionLabel = { it?.name ?: "Choose category" },
                 onSelect = { if (it != null) categoryId = it.id },
+                optionIcon = { CategoryBadge(it) },
             )
         }
         OutlinedTextField(

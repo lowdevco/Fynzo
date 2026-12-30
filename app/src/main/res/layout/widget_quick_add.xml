@@ -4,9 +4,9 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
+    android:textStyle="bold"
     android:gravity="center"
     android:padding="8dp"
     android:text="@string/widget_label"
     android:textColor="#FFFFFF"
-    android:textSize="16sp"
-    android:textStyle="bold" />
+    android:textSize="16sp" />

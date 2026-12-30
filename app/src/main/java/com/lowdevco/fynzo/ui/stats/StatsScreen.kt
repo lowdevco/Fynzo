@@ -45,7 +45,7 @@ import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.ui.DayFormat
 import com.lowdevco.fynzo.ui.MonthFormat
 import com.lowdevco.fynzo.ui.appCurrency
-import com.lowdevco.fynzo.ui.categories.ColorDot
+import com.lowdevco.fynzo.ui.categories.CategoryBadge
 import com.lowdevco.fynzo.ui.dashboard.IncomeExpenseChart
 import com.lowdevco.fynzo.ui.dashboard.MonthTotal
 import androidx.compose.runtime.LaunchedEffect
@@ -183,14 +183,14 @@ fun StatsScreen(onBack: () -> Unit, month: String? = null, vm: StatsViewModel = 
                     s.categories.forEach { c ->
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                ColorDot(c.color ?: 0xFF6E7681.toInt(), Modifier.size(12.dp))
+                                CategoryBadge(c.color, c.icon, c.id, 30.dp)
                                 Spacer(Modifier.width(8.dp))
                                 Text("${c.name} · ${c.count}×", Modifier.weight(1f))
                                 Text("${formatAmount(c.total, cur)} · ${c.total * 100 / s.expense.coerceAtLeast(1)}%")
                             }
                             Box(
                                 Modifier.fillMaxWidth(c.total.toFloat() / top).height(8.dp).clip(RoundedCornerShape(4.dp))
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(com.lowdevco.fynzo.ui.categories.categoryTint(c.color)),
                             )
                         }
                     }

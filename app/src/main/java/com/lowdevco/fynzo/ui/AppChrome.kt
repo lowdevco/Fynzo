@@ -2,11 +2,13 @@ package com.lowdevco.fynzo.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
@@ -29,9 +31,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -176,6 +185,21 @@ internal fun InsetGroup(title: String? = null, content: @Composable ColumnScope.
     }
 }
 
+/** A row in an [InsetGroup] with a switch; the whole row toggles. */
+@Composable
+internal fun SwitchRow(title: String, detail: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
 @Composable
 internal fun InsetDivider(modifier: Modifier = Modifier) {
     HorizontalDivider(
@@ -231,13 +255,19 @@ internal fun Segments(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < 0.5f
+    val position by animateFloatAsState(selected.toFloat(), label = "segment")
     Row(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .background(if (dark) Color(0xFF17191D) else colors.surfaceVariant)
             .selectableGroup()
-            .padding(3.dp),
+            .padding(3.dp)
+            .drawBehind {
+                val w = size.width / labels.size
+                val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - w * (position + 1) else w * position
+                drawRoundRect(if (dark) Color(0xFF2A2D34) else Color.White, Offset(x, 0f), Size(w, size.height), CornerRadius(10.dp.toPx()))
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         labels.forEachIndexed { index, label ->
@@ -247,13 +277,6 @@ internal fun Segments(
                     .weight(1f)
                     .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        when {
-                            active && dark -> Color(0xFF2A2D34)
-                            active -> Color.White
-                            else -> Color.Transparent
-                        },
-                    )
                     .selectable(active, role = Role.RadioButton, onClick = { select(index) })
                     .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
@@ -308,7 +331,7 @@ internal fun LoadingPanel(rows: Int = 3) {
 }
 
 @Composable
-internal fun EmptyPanel(title: String, message: String, icon: Int = R.drawable.ic_wallet) {
+internal fun EmptyPanel(title: String, message: String, icon: Int = R.drawable.ic_wallet, actionLabel: String? = null, onAction: () -> Unit = {}) {
     Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Panel {
             Column(
@@ -316,12 +339,7 @@ internal fun EmptyPanel(title: String, message: String, icon: Int = R.drawable.i
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    painterResource(icon),
-                    null,
-                    Modifier.size(52.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(13.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
+                EmptyArt(icon)
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
                 Text(
                     message,
@@ -329,13 +347,51 @@ internal fun EmptyPanel(title: String, message: String, icon: Int = R.drawable.i
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                 )
+                if (actionLabel != null) {
+                    Button(onClick = onAction, shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF007D32), contentColor = Color.White)) {
+                        Text(actionLabel, style = MaterialTheme.typography.titleSmall)
+                    }
+                }
             }
         }
     }
 }
 
+/** The page's icon on a small stack of tilted cards, with a few coins around it. */
 @Composable
-internal fun Summary(label: String, amount: String) {
+private fun EmptyArt(icon: Int) {
+    val green = MaterialTheme.colorScheme.primary
+    val tile = RoundedCornerShape(18.dp)
+    Box(Modifier.size(width = 168.dp, height = 116.dp).drawBehind {
+        drawCircle(green.copy(alpha = 0.07f), size.height / 2)
+        listOf(Triple(0.10f, 0.30f, 5f), Triple(0.90f, 0.22f, 7f), Triple(0.86f, 0.80f, 4f), Triple(0.15f, 0.78f, 8f)).forEachIndexed { i, (x, y, r) ->
+            drawCircle(if (i % 2 == 0) Color(0xFFF0883E).copy(alpha = 0.75f) else green.copy(alpha = 0.45f), r.dp.toPx(), Offset(size.width * x, size.height * y))
+        }
+    }, contentAlignment = Alignment.Center) {
+        Box(Modifier.offset(x = (-24).dp, y = 3.dp).size(54.dp).rotate(-16f).background(green.copy(alpha = 0.16f), tile))
+        Box(Modifier.offset(x = 24.dp, y = 3.dp).size(54.dp).rotate(16f).background(green.copy(alpha = 0.22f), tile))
+        Icon(painterResource(icon), null,
+            Modifier.size(62.dp).background(MaterialTheme.colorScheme.primaryContainer, tile).padding(16.dp), tint = green)
+    }
+}
+
+/** Counts from the last shown amount to [target]. Always ends exactly on it; skipped if the phone has animations off. */
+@Composable
+internal fun animatedAmount(target: Long): Long {
+    var shown by remember { mutableLongStateOf(target) }
+    LaunchedEffect(target) {
+        val from = shown
+        if (from != target) androidx.compose.animation.core.animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(600)) { p, _ ->
+            shown = from + ((target - from) * p.toDouble()).toLong()
+        }
+        shown = target
+    }
+    return shown
+}
+
+@Composable
+internal fun Summary(label: String, amount: Long, currency: String) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val gradient = if (dark) listOf(Color(0xFF165632), Color(0xFF01371F))
     else listOf(Color(0xFFE6F8EF), Color(0xFFD2F9E0))
@@ -355,7 +411,7 @@ internal fun Summary(label: String, amount: String) {
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
             )
             BasicText(
-                amount,
+                com.lowdevco.fynzo.data.formatAmount(animatedAmount(amount), currency),
                 maxLines = 1,
                 autoSize = TextAutoSize.StepBased(14.sp, 30.sp, 1.sp),
                 style = MaterialTheme.typography.headlineMedium.copy(
@@ -378,6 +434,7 @@ internal fun FynzoDetailSheet(
     heroColor: Color = MaterialTheme.colorScheme.onSurface,
     badge: String? = null,
     badgeColor: Color = MaterialTheme.colorScheme.primary,
+    icon: @Composable () -> Unit,
     details: List<Pair<String, String>>,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
@@ -441,6 +498,8 @@ internal fun FynzoDetailSheet(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                icon()
+                Spacer(Modifier.height(4.dp))
                 if (badge != null) {
                     Surface(shape = CircleShape, color = badgeColor.copy(alpha = 0.14f)) {
                         Text(
@@ -606,8 +665,9 @@ internal fun FynzoFormDialog(
                 content = content,
             )
             Spacer(Modifier.height(16.dp))
+            val haptics = LocalHapticFeedback.current
             Button(
-                onClick = rememberOnce(onConfirm),
+                onClick = rememberOnce { haptics.performHapticFeedback(HapticFeedbackType.Confirm); onConfirm() },
                 enabled = confirmEnabled,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(16.dp),

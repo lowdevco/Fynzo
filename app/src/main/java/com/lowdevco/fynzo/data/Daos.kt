@@ -170,7 +170,7 @@ interface TxnDao {
 
     @Query(
         """SELECT t.*, a.name AS accountName, a.currency AS currency, ta.name AS toAccountName,
-               c.name AS categoryName, c.color AS categoryColor
+               c.name AS categoryName, c.color AS categoryColor, c.icon AS categoryIcon
            FROM transactions t
            JOIN accounts a ON a.id = t.accountId AND a.deletedAt IS NULL
            LEFT JOIN accounts ta ON ta.id = t.toAccountId
@@ -185,7 +185,7 @@ interface TxnDao {
     @Query(
         """
         SELECT t.*, a.name AS accountName, a.currency AS currency, ta.name AS toAccountName,
-               c.name AS categoryName, c.color AS categoryColor
+               c.name AS categoryName, c.color AS categoryColor, c.icon AS categoryIcon
         FROM transactions t
         JOIN accounts a ON a.id = t.accountId AND a.deletedAt IS NULL
         LEFT JOIN accounts ta ON ta.id = t.toAccountId
@@ -212,7 +212,7 @@ interface BudgetDao {
     /** Budgets for a month ("yyyy-MM") with what was spent in that category between the two epoch days. */
     @Query(
         """
-        SELECT b.*, c.name AS categoryName, c.color AS categoryColor,
+        SELECT b.*, c.name AS categoryName, c.color AS categoryColor, c.icon AS categoryIcon,
             COALESCE((SELECT SUM(t.amount) FROM transactions t
                       WHERE t.categoryId = b.categoryId AND t.type = 'EXPENSE' AND t.deletedAt IS NULL
                         AND EXISTS (SELECT 1 FROM accounts x WHERE x.id = t.accountId AND x.deletedAt IS NULL)
@@ -379,9 +379,13 @@ interface SubscriptionDao {
         return next
     }
 
-    /** Adds every auto-add entry that has come due, back-filling missed cycles on their own dates. */
+    /**
+     * Adds every auto-add entry that has come due, back-filling missed cycles on their own dates.
+     * Returns what was recorded: the entry and the amount, once per payment.
+     */
     @Transaction
-    suspend fun runAutoAdd(today: Long) {
+    suspend fun runAutoAdd(today: Long): List<Pair<Subscription, Long>> {
+        val added = mutableListOf<Pair<Subscription, Long>>()
         for (s in autoAddDue(today)) {
             var current = s
             var steps = 0
@@ -389,11 +393,15 @@ interface SubscriptionDao {
             if (s.accountId?.let { activeAccountId(it) } == null) continue
             // Cap: a due date decades in the past would otherwise back-fill thousands of weekly entries.
             while (current.nextDueDate <= today && (current.remaining ?: 1) > 0 && steps++ < 520) {
+                // The last payment into a loan can be smaller than the EMI (see pay).
+                val owed = current.loanAccountId?.takeIf { current.type == TxnType.EXPENSE }?.let { -(balanceOf(it) ?: 0) }
                 val next = pay(current, current.nextDueDate)
                 if (next.nextDueDate <= current.nextDueDate) break
+                added += current to minOf(current.dueAmount(), owed ?: Long.MAX_VALUE)
                 current = next
             }
         }
+        return added
     }
 }
 

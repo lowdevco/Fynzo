@@ -65,6 +65,7 @@ import com.lowdevco.fynzo.db
 import com.lowdevco.fynzo.data.isEveryday
 import com.lowdevco.fynzo.ui.DateField
 import com.lowdevco.fynzo.ui.DayFormat
+import com.lowdevco.fynzo.ui.AccountBadge
 import com.lowdevco.fynzo.ui.DropdownField
 import com.lowdevco.fynzo.ui.appCurrency
 import com.lowdevco.fynzo.ui.rememberAskNotifications
@@ -120,10 +121,10 @@ fun DebtsScreen(onBack: () -> Unit, vm: DebtsViewModel = viewModel(factory = Deb
         vm.openDebt.value = debt?.id
     }
 
+    val add = { openDialog(Debt(person = "", direction = DebtDirection.LENT, amount = 0, date = today, accountId = accounts.firstOrNull()?.id)) }
+
     Scaffold(
-        topBar = { PageHeader("Lend & Borrow", onBack, action = "Add", onAction = {
-            openDialog(Debt(person = "", direction = DebtDirection.LENT, amount = 0, date = today, accountId = accounts.firstOrNull()?.id))
-        }) },
+        topBar = { PageHeader("Lend & Borrow", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
@@ -134,7 +135,7 @@ fun DebtsScreen(onBack: () -> Unit, vm: DebtsViewModel = viewModel(factory = Deb
             }
             if (debts.isEmpty()) {
                 item {
-                    EmptyPanel("No loans yet", "Tap Add to track money you lend or borrow separately from income and expenses.", com.lowdevco.fynzo.R.drawable.ic_debts)
+                    EmptyPanel("No loans yet", "Track money you lend or borrow, separately from income and expenses.", com.lowdevco.fynzo.R.drawable.ic_debts, "Add a loan", add)
                 }
             } else {
                 item {
@@ -213,6 +214,7 @@ fun DebtsScreen(onBack: () -> Unit, vm: DebtsViewModel = viewModel(factory = Deb
             heroColor = if (row.left <= 0) MaterialTheme.colorScheme.onSurfaceVariant else if (lent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             badge = if (row.left <= 0) "Settled" else if (lent) "I lent" else "I borrowed",
             badgeColor = if (lent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            icon = { com.lowdevco.fynzo.ui.categories.IconBadge(androidx.compose.ui.res.painterResource(com.lowdevco.fynzo.R.drawable.ic_debts), if (lent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, 56.dp) },
             details = listOf(
                 "Person" to d.person,
                 "Original amount" to formatAmount(d.amount, cur),
@@ -328,6 +330,7 @@ private fun DebtDialog(
             selected = accounts.find { it.id == accountId },
             optionLabel = { it?.name ?: "No account (just keep track)" },
             onSelect = { accountId = it?.id },
+            optionIcon = { AccountBadge(it) },
         )
         DateField("Date", date, { if (it != null) date = it })
         DateField("Due", dueDate, { dueDate = it }, allowClear = true)

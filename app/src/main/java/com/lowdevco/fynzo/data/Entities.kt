@@ -53,6 +53,8 @@ data class Account(
     val loanTotal: Long? = null,
     /** Term used to calculate reducing-balance interest. Null for a lender-supplied total. */
     val loanMonths: Int? = null,
+    /** Badge colour; null uses the app's green. */
+    val color: Int? = null,
     val createdAt: Long = now(),
     val updatedAt: Long = now(),
     val deletedAt: Long? = null,
@@ -64,6 +66,8 @@ data class Category(
     val name: String,
     val type: CategoryType,
     val color: Int,
+    /** A built-in icon's key or an emoji. Null falls back to the stock category's icon (see CategoryIcons.kt). */
+    val icon: String? = null,
     val updatedAt: Long = now(),
     val deletedAt: Long? = null,
 )
@@ -189,6 +193,7 @@ data class TxnRow(
     val toAccountName: String?,
     val categoryName: String?,
     val categoryColor: Int?,
+    val categoryIcon: String? = null,
 )
 
 data class BudgetRow(
@@ -196,6 +201,7 @@ data class BudgetRow(
     val categoryName: String,
     val categoryColor: Int,
     val spent: Long,
+    val categoryIcon: String? = null,
 )
 
 data class AccountWithBalance(

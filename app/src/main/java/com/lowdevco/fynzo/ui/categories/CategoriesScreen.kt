@@ -114,11 +114,11 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel(fac
                             list.forEachIndexed { idx, category ->
                                 if (idx > 0) com.lowdevco.fynzo.ui.InsetDivider()
                                 Row(
-                                    Modifier.fillMaxWidth().clickable { viewing = category }.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    Modifier.fillMaxWidth().clickable { viewing = category }.padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    ColorDot(category.color)
+                                    CategoryBadge(category)
                                     Text(category.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                                     Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
                                 }
@@ -137,6 +137,7 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel(fac
             heroSubtitle = if (category.type == CategoryType.EXPENSE) "Expense category" else "Income category",
             badge = if (category.type == CategoryType.EXPENSE) "Expense" else "Income",
             badgeColor = Color(category.color),
+            icon = { CategoryBadge(category, 56.dp) },
             details = listOf(
                 "Name" to category.name,
                 "Type" to if (category.type == CategoryType.EXPENSE) "Expense" else "Income",
@@ -168,7 +169,7 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel(fac
 }
 
 @Composable
-fun ColorDot(color: Int, modifier: Modifier = Modifier) {
+private fun ColorDot(color: Int, modifier: Modifier = Modifier) {
     Box(modifier.size(24.dp).clip(CircleShape).background(Color(color)))
 }
 
@@ -182,7 +183,7 @@ private fun CategoryDialog(
 ) {
     var name by remember { mutableStateOf(category.name) }
     var color by remember { mutableStateOf(category.color) }
-    var showCustomPicker by remember { mutableStateOf(category.color !in Palette) }
+    var icon by remember { mutableStateOf<String?>(iconFor(category.icon, category.id)) }
     var confirmDelete by remember { mutableStateOf(false) }
     val typeLabel = if (category.type == CategoryType.EXPENSE) "expense" else "income"
 
@@ -191,59 +192,22 @@ private fun CategoryDialog(
         confirmLabel = "Save",
         confirmEnabled = name.isNotBlank(),
         onDismiss = onDismiss,
-        onConfirm = { onSave(category.copy(name = name.trim(), color = color)) },
+        onConfirm = { onSave(category.copy(name = name.trim(), color = color, icon = icon)) },
         onDelete = if (!isNew) ({ confirmDelete = true }) else null,
     ) {
-        OutlinedTextField(
-            name,
-            { name = it },
-            label = { Text("Name") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Palette.forEachIndexed { i, c ->
-                ColorDot(
-                    c,
-                    Modifier
-                        .size(36.dp)
-                        .border(3.dp, if (c == color && !showCustomPicker) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
-                        .clickable(role = Role.RadioButton) { color = c; showCustomPicker = false }
-                        .semantics { contentDescription = "Colour ${i + 1}"; selected = c == color },
-                )
-            }
-            // Custom rainbow swatch button
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.sweepGradient(
-                            listOf(
-                                Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFCC00),
-                                Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE), Color(0xFFFF3B30),
-                            )
-                        )
-                    )
-                    .border(3.dp, if (showCustomPicker) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
-                    .clickable { showCustomPicker = !showCustomPicker },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (showCustomPicker) {
-                    Box(Modifier.size(14.dp).clip(CircleShape).background(Color(color)).border(1.5.dp, Color.White, CircleShape))
-                } else {
-                    Icon(Icons.Filled.Add, "Custom color", Modifier.size(18.dp), tint = Color.White)
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CategoryBadge(color, icon, null, 56.dp)
+            OutlinedTextField(
+                name,
+                { name = it },
+                label = { Text("Name") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f),
+            )
         }
-        if (showCustomPicker) {
-            CustomColorPicker(color = color, onChange = { color = it })
-        }
+        IconPicker(icon, color) { icon = it }
+        ColorPicker(color) { color = it }
     }
 
     if (confirmDelete) {
@@ -253,6 +217,54 @@ private fun CategoryDialog(
             onDismiss = { confirmDelete = false },
             onConfirm = onDelete,
         )
+    }
+}
+
+/** Preset swatches plus a custom colour. Lays out as siblings of the form's other fields. */
+@Composable
+internal fun ColorPicker(color: Int, onPick: (Int) -> Unit) {
+    var showCustomPicker by remember { mutableStateOf(color !in Palette) }
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Palette.forEachIndexed { i, c ->
+            ColorDot(
+                c,
+                Modifier
+                    .size(36.dp)
+                    .border(3.dp, if (c == color && !showCustomPicker) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
+                    .clickable(role = Role.RadioButton) { onPick(c); showCustomPicker = false }
+                    .semantics { contentDescription = "Colour ${i + 1}"; selected = c == color },
+            )
+        }
+        // Custom rainbow swatch button
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.sweepGradient(
+                        listOf(
+                            Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFCC00),
+                            Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE), Color(0xFFFF3B30),
+                        )
+                    )
+                )
+                .border(3.dp, if (showCustomPicker) MaterialTheme.colorScheme.onSurface else Color.Transparent, CircleShape)
+                .clickable { showCustomPicker = !showCustomPicker },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showCustomPicker) {
+                Box(Modifier.size(14.dp).clip(CircleShape).background(Color(color)).border(1.5.dp, Color.White, CircleShape))
+            } else {
+                Icon(Icons.Filled.Add, "Custom color", Modifier.size(18.dp), tint = Color.White)
+            }
+        }
+    }
+    if (showCustomPicker) {
+        CustomColorPicker(color = color, onChange = onPick)
     }
 }
 

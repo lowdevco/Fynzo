@@ -48,6 +48,7 @@ import com.lowdevco.fynzo.data.AccountWithBalance
 import com.lowdevco.fynzo.data.FynzoDatabase
 import com.lowdevco.fynzo.data.cardStatus
 import com.lowdevco.fynzo.data.isEveryday
+import com.lowdevco.fynzo.ui.AccountBadge
 import com.lowdevco.fynzo.ui.DropdownField
 import com.lowdevco.fynzo.ui.rememberAskNotifications
 import com.lowdevco.fynzo.data.dueLabel
@@ -92,6 +93,9 @@ class AccountsViewModel(private val db: FynzoDatabase) : ViewModel() {
     }
 }
 
+/** Shown as picked while an account has no colour of its own: the first swatch, the app's green. */
+private val DefaultAccountColor = 0xFF238636.toInt()
+
 val AccountType.label: String
     get() = when (this) {
         AccountType.CHECKING -> "Checking"
@@ -120,19 +124,18 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
     var editing by remember { mutableStateOf<Account?>(null) }
     var deletingAccount by remember { mutableStateOf<Account?>(null) }
     val currency = appCurrency
+    val add = { editing = Account(name = "", type = AccountType.CASH, openingBalance = 0, currency = currency) }
 
     Scaffold(
-        topBar = { PageHeader("Accounts", onBack, action = "Add", onAction = {
-            editing = Account(name = "", type = AccountType.CASH, openingBalance = 0, currency = currency)
-        }) },
+        topBar = { PageHeader("Accounts", onBack, action = "Add", onAction = add) },
     ) { padding ->
         LazyColumn(contentPadding = padding.withDockSpace()) {
             item {
-                Summary("Total balance", formatAmount(accounts.orEmpty().sumOf { it.balance }, appCurrency))
+                Summary("Total balance", accounts.orEmpty().sumOf { it.balance }, appCurrency)
             }
             when {
                 accounts == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
-                accounts.isEmpty() && loans.isEmpty() -> item { EmptyPanel("Your first account", "Tap Add to create a cash, bank, credit card or loan account.", com.lowdevco.fynzo.R.drawable.ic_wallet) }
+                accounts.isEmpty() && loans.isEmpty() -> item { EmptyPanel("Your first account", "Start with your cash, bank, credit card or loan.", com.lowdevco.fynzo.R.drawable.ic_wallet, "Add your first account", add) }
                 else -> {
                 val everydayOnly = accounts.filter { it.account.type != AccountType.CREDIT }
                 val creditOnly = accounts.filter { it.account.type == AccountType.CREDIT }
@@ -150,6 +153,7 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
+                                            AccountBadge(account, 40.dp)
                                             Column(Modifier.weight(1f)) {
                                                 Text(account.name, style = MaterialTheme.typography.titleSmall)
                                                 if (account.type == AccountType.LOAN) {
@@ -163,7 +167,8 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                                                 } else {
                                                     val card = cardStatus(row, recent, today, fds.find { it.account.id == account.securedByFdId }?.balance)
                                                     val due = card.dueDate?.let { d ->
-                                                        if (card.owed > 0) "Pay ${formatAmount(card.owed, account.currency)} by ${LocalDate.ofEpochDay(d).format(DayFormat)} (${dueLabel(d, today)})"
+                                                        if (card.overdue > 0) "${formatAmount(card.overdue, account.currency)} is ${dueLabel(d, today)}"
+                                                        else if (card.owed > 0) "Pay ${formatAmount(card.owed, account.currency)} by ${LocalDate.ofEpochDay(d).format(DayFormat)} (${dueLabel(d, today)})"
                                                         else "Nothing to pay"
                                                     }
                                                     Text(
@@ -177,7 +182,7 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                                                             due ?: "Add due day for reminders",
                                                         ).joinToString(" · "),
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = if ((card.available ?: 0) < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        color = if ((card.available ?: 0) < 0 || card.overdue > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
                                             }
@@ -207,6 +212,7 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
             heroSubtitle = if (loan != null) (if (loan.owed == 0L) "Paid off" else "Still to repay") else acc.type.label,
             heroColor = if (row.balance < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
             badge = acc.type.label,
+            icon = { AccountBadge(acc, 56.dp) },
             badgeColor = if (acc.type == AccountType.CREDIT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             details = buildList {
                 add("Account name" to acc.name)
@@ -215,7 +221,7 @@ fun AccountsScreen(onBack: () -> Unit, vm: AccountsViewModel = viewModel(factory
                     add("Spent this cycle" to formatAmount(card.cycleSpend, acc.currency))
                     card.limit?.let { add("Credit limit" to formatAmount(it, acc.currency)) }
                     card.available?.let { add("Available limit" to formatAmount(it, acc.currency)) }
-                    card.dueDate?.let { add("Next due date" to LocalDate.ofEpochDay(it).format(DayFormat)) }
+                    card.dueDate?.let { add((if (card.overdue > 0) "Overdue since" else "Next due date") to LocalDate.ofEpochDay(it).format(DayFormat)) }
                 }
                 if (loan != null) {
                     add("Still to repay" to formatAmount(loan.owed, acc.currency))
@@ -287,6 +293,7 @@ private fun AccountDialog(
     var fdId by remember { mutableStateOf(account.securedByFdId) }
     var percentText by remember { mutableStateOf((account.fdLimitPercent ?: 90).toString()) }
     var type by remember { mutableStateOf(account.type) }
+    var color by remember { mutableStateOf(account.color) }
     // Credit cards and loans: user types what they owe as a positive number; stored negative.
     fun owes(t: AccountType) = t == AccountType.CREDIT || t == AccountType.LOAN
     val sign = if (owes(type)) -1 else 1
@@ -336,7 +343,7 @@ private fun AccountDialog(
             val credit = type == AccountType.CREDIT
             onSave(
                 account.copy(
-                    name = name.trim(), type = type, openingBalance = when {
+                    name = name.trim(), type = type, color = color, openingBalance = when {
                         !loanType -> parsed!! * sign
                         keepBalance -> account.openingBalance
                         else -> -total!! + repaidBefore
@@ -355,14 +362,18 @@ private fun AccountDialog(
         },
         onDelete = if (!isNew) ({ confirmDelete = true }) else null,
     ) {
-        OutlinedTextField(
-            name,
-            { name = it },
-            label = { Text("Name") },
-            singleLine = true,
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AccountBadge(account.copy(type = type, color = color), 56.dp)
+            OutlinedTextField(
+                name,
+                { name = it },
+                label = { Text("Name") },
+                singleLine = true,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        com.lowdevco.fynzo.ui.categories.ColorPicker(color ?: DefaultAccountColor) { color = it }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AccountType.entries.filter { it.isEveryday || it == AccountType.LOAN }.forEach {
                 // Switching between owing (card, loan) and owning, or into/out of a loan, would flip the balance sign.
@@ -436,6 +447,7 @@ private fun AccountDialog(
                 selected = fd,
                 optionLabel = { it?.name ?: "No, fixed limit" },
                 onSelect = { fdId = it?.id },
+                optionIcon = { AccountBadge(it) },
             )
             if (fd == null) {
                 OutlinedTextField(

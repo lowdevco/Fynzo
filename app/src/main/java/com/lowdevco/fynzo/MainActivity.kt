@@ -17,12 +17,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import android.os.Build
 import android.os.Bundle
-import androidx.lifecycle.lifecycleScope
+import android.view.WindowManager
+import com.lowdevco.fynzo.ui.privacy.LockScreen
+import com.lowdevco.fynzo.ui.privacy.PrivacyScreen
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +59,7 @@ import com.lowdevco.fynzo.ui.jars.JarsScreen
 import com.lowdevco.fynzo.ui.stats.StatsScreen
 import com.lowdevco.fynzo.ui.profile.ProfileScreen
 import com.lowdevco.fynzo.update.checkForUpdate
+import com.lowdevco.fynzo.work.runAutoAdd
 import com.lowdevco.fynzo.ui.upcoming.UpcomingScreen
 import com.lowdevco.fynzo.ui.fds.FdsScreen
 import com.lowdevco.fynzo.ui.debts.DebtsScreen
@@ -75,20 +80,53 @@ import com.lowdevco.fynzo.ui.transactions.TransactionsScreen
 /** Intent action used by the "Add transaction" app shortcut and home-screen widget. */
 const val ACTION_ADD_TRANSACTION = "com.lowdevco.fynzo.ADD_TRANSACTION"
 
+/** Which page a notification opens. */
+const val EXTRA_ROUTE = "route"
+
 class MainActivity : ComponentActivity() {
     /** Bumped for every quick-add request; the Transactions screen opens its add form when it grows. */
     private val addRequests = mutableIntStateOf(0)
 
+    private val openRoute = mutableStateOf<String?>(null)
+
+    /** Other apps can start this activity too, so only known pages count. */
+    private fun routeOf(intent: Intent) = intent.getStringExtra(EXTRA_ROUTE)?.takeIf { r -> Tab.entries.any { it.route == r } || MoreScreens.any { it.first == r } }
+
+    override fun onStart() {
+        super.onStart()
+        (application as FynzoApp).lock.returned()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as FynzoApp).lock.left()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("add", addRequests.intValue)
+        outState.putString(EXTRA_ROUTE, openRoute.value)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == ACTION_ADD_TRANSACTION) addRequests.intValue++
+        routeOf(intent)?.let { openRoute.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null && intent.action == ACTION_ADD_TRANSACTION) addRequests.intValue++
+        if (savedInstanceState == null) {
+            (application as FynzoApp).lock.opened()
+            if (intent.action == ACTION_ADD_TRANSACTION) addRequests.intValue++
+            openRoute.value = routeOf(intent)
+        } else {
+            // Still waiting behind the lock screen when Android recreated the activity.
+            addRequests.intValue = savedInstanceState.getInt("add")
+            openRoute.value = savedInstanceState.getString(EXTRA_ROUTE)
+        }
         // Catch up auto-add entries now too, so opening the app shows them without waiting for the daily job.
-        lifecycleScope.launch { (application as FynzoApp).db.subscriptions().runAutoAdd(LocalDate.now().toEpochDay()) }
+        (application as FynzoApp).scope.launch { runAutoAdd(application as FynzoApp) }
         // At most once a day, and only if "Check for updates" is on (Settings).
         (application as FynzoApp).scope.launch { checkForUpdate(application as FynzoApp) }
         enableEdgeToEdge()
@@ -106,8 +144,24 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             FynzoTheme(dark) {
-                CompositionLocalProvider(LocalCurrency provides currency) {
-                    FynzoNav(addRequests.intValue, { addRequests.intValue++ }, { addRequests.intValue = 0 })
+                val locked by (application as FynzoApp).lock.locked.collectAsStateWithLifecycle()
+                val pinOn by settings.pinOn.collectAsStateWithLifecycle(false)
+                // With a lock set, the app switcher shouldn't show the figures either.
+                LaunchedEffect(pinOn) {
+                    if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!pinOn)
+                    else if (pinOn) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                // While locked the app isn't drawn at all, so no dialog can show through; the open page comes back after.
+                val saved = rememberSaveableStateHolder()
+                when (locked) {
+                    null -> Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {}
+                    true -> LockScreen()
+                    false -> saved.SaveableStateProvider("app") {
+                        CompositionLocalProvider(LocalCurrency provides currency) {
+                            FynzoNav(addRequests.intValue, { addRequests.intValue++ }, { addRequests.intValue = 0 }, openRoute.value) { openRoute.value = null }
+                        }
+                    }
                 }
             }
         }
@@ -190,11 +244,12 @@ private val MoreScreens = listOf(
     Triple("fds", "Fixed deposits", "FDs with interest, maturity and closing"),
     Triple("subscriptions", "Recurring", "Bills, salary and EMIs"),
     Triple("debts", "Lend & Borrow", "Money friends owe you, and you owe them"),
-    Triple("settings", "Settings", "Currency, theme and backup"),
+    Triple("privacy", "Privacy", "Optional PIN and fingerprint lock"),
+    Triple("settings", "Settings", "Currency, theme, notifications and backup"),
 )
 
 @Composable
-private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit, onHandled: () -> Unit) {
+private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit, onHandled: () -> Unit, openRoute: String?, onOpened: () -> Unit) {
     val nav = rememberNavController()
     fun openTab(route: String) {
         // Save tab state, but never reopen a nested detail page as a tab destination.
@@ -213,6 +268,11 @@ private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit, onHandled: () -> 
             openTab(Tab.TRANSACTIONS.route)
         }
     }
+    LaunchedEffect(openRoute) {
+        if (openRoute == null) return@LaunchedEffect
+        if (Tab.entries.any { it.route == openRoute }) openTab(openRoute) else nav.navigate(openRoute) { launchSingleTop = true }
+        onOpened()
+    }
     val current by nav.currentBackStackEntryAsState()
     val route = current?.destination?.route
     AppChrome(openProfile = { nav.navigate("profile") { launchSingleTop = true } }) {
@@ -229,7 +289,8 @@ private fun FynzoNav(addRequests: Int, onQuickAdd: () -> Unit, onHandled: () -> 
                 composable(Tab.MORE.route) { MoreScreen { nav.navigate(it) } }
                 composable("categories") { CategoriesScreen(onBack = nav::popBackStack) }
                 composable("goals") { JarsScreen(onBack = nav::popBackStack) }
-                composable("profile") { ProfileScreen(onBack = nav::popBackStack) }
+                composable("profile") { ProfileScreen(onBack = nav::popBackStack, onPrivacy = { nav.navigate("privacy") }) }
+                composable("privacy") { PrivacyScreen(onBack = nav::popBackStack) }
                 composable("upcoming") { UpcomingScreen(onBack = nav::popBackStack) }
                 composable(
                     "stats?month={month}",
@@ -263,6 +324,7 @@ private fun moreIcon(route: String): Int = when (route) {
     "fds" -> R.drawable.ic_fds
     "debts" -> R.drawable.ic_debts
     "profile" -> R.drawable.ic_profile
+    "privacy" -> R.drawable.ic_fingerprint
     else -> R.drawable.ic_settings
 }
 
@@ -277,6 +339,7 @@ private fun moreBadgeColor(route: String): Color = when (route) {
     "fds" -> Color(0xFFF59E0B)
     "debts" -> Color(0xFFEC4899)
     "profile" -> Color(0xFF00A746)
+    "privacy" -> Color(0xFF0EA5E9)
     else -> Color(0xFF475569)
 }
 
@@ -289,7 +352,7 @@ private fun MoreScreen(open: (String) -> Unit) {
             val groups = listOf(
                 "Money" to listOf("accounts", "stats", "networth", "categories"),
                 "Planning" to listOf("upcoming", "subscriptions", "goals", "fds", "debts"),
-                "Preferences" to listOf("profile", "settings"),
+                "Preferences" to listOf("profile", "privacy", "settings"),
             )
             groups.forEach { (section, routes) ->
                 item(key = section) {

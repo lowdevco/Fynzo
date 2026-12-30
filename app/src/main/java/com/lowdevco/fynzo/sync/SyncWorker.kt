@@ -17,6 +17,8 @@ import com.lowdevco.fynzo.data.BackupException
 import com.lowdevco.fynzo.data.exportBackup
 import com.lowdevco.fynzo.data.mergeSnapshot
 import com.lowdevco.fynzo.data.now
+import com.lowdevco.fynzo.work.alertSyncStopped
+import com.lowdevco.fynzo.work.clearSyncAlert
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,6 +42,11 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val email = settings.profile.first()?.email
         if (email == null || !settings.syncOn.first()) return Result.success()
         suspend fun status(text: String) = settings.setSyncStatus(text, email)
+        /** For failures that won't fix themselves by retrying. */
+        suspend fun stopped(text: String) {
+            status(text)
+            alertSyncStopped(app, text)
+        }
         return try {
             val token = GoogleAuth.tokenSilently(app) ?: throw SignInNeeded()
             val drive = Drive(token)
@@ -62,22 +69,23 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             withContext(NonCancellable) {
                 drive.upload(id, snapshot, revision)
                 settings.synced(now(), email)
+                clearSyncAlert(app)
             }
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: SignInNeeded) {
-            status("Sign in again to keep syncing.")
+            stopped("Sign in again to keep syncing.")
             Result.success()
         } catch (e: BackupException) {
-            status(e.message ?: "Sync stopped.")
+            stopped(e.message ?: "Sync stopped.")
             Result.success()
         } catch (e: DriveConflict) {
             status("Drive changed during sync. Will retry.")
             Result.retry()
         } catch (e: DriveRejected) {
             // A permanent refusal (e.g. 403 forbidden): retrying with backoff would never succeed.
-            status("Google Drive refused the sync (error ${e.code}). It will try again on the next change.")
+            stopped("Google Drive refused the sync (error ${e.code}). It will try again on the next change.")
             Result.success()
         } catch (e: IOException) {
             // Network dropped or Google hiccuped: try again later with backoff.
@@ -85,7 +93,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.retry()
         } catch (e: Exception) {
             // Google Play services errors (e.g. sign-in revoked) arrive wrapped here.
-            status("Sync stopped: ${e.cause?.message ?: e.message}")
+            stopped("Sync stopped: ${e.cause?.message ?: e.message}")
             Result.success()
         }
     }

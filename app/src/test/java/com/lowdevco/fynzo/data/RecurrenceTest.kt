@@ -1,6 +1,7 @@
 package com.lowdevco.fynzo.data
 
-import com.lowdevco.fynzo.work.reminderLines
+import com.lowdevco.fynzo.work.Reminder
+import com.lowdevco.fynzo.work.reminders
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate
@@ -32,7 +33,7 @@ class RecurrenceTest {
 
     @Test fun reminderLinesCoverBillsCardsAndPeople() {
         val today = day(2026, 12, 18)
-        assertEquals(emptyList<String>(), reminderLines(emptyList(), emptyList(), emptyList(), today, "INR"))
+        assertEquals(emptyList<Reminder>(), reminders(emptyList(), emptyList(), emptyList(), today, "INR"))
         val subs = listOf(
             Subscription(name = "Rent", amount = 1500000, cycle = Cycle.MONTHLY, nextDueDate = today),
             Subscription(name = "Netflix", amount = 19900, cycle = Cycle.MONTHLY, nextDueDate = today + 1),
@@ -45,14 +46,17 @@ class RecurrenceTest {
             DebtRow(Debt(person = "Rahul", direction = DebtDirection.LENT, amount = 1000, date = 0, dueDate = today), repaid = 400),
             DebtRow(Debt(person = "Amit", direction = DebtDirection.BORROWED, amount = 500, date = 0, dueDate = today + 1), repaid = 0),
         )
-        val lines = reminderLines(subs, cards, debts, today, "INR").map { it.replace('\u00A0', ' ') }
+        val all = reminders(subs, cards, debts, today, "INR")
+        assertEquals(listOf("Rent", "Netflix"), all.mapNotNull { it.entry?.name }) // only these can be marked as paid
+        assertEquals(all.size, all.map { it.tag }.toSet().size)
+        val lines = all.map { "${it.title}: ${it.text}".replace('\u00A0', ' ') }
         assertEquals(
             listOf(
-                "Rent (₹15,000.00) is due today",
-                "Netflix (₹199.00) is due tomorrow",
-                "HDFC bill (₹2,500.50) is due tomorrow",
-                "Rahul owes you ₹6.00, due today",
-                "Repay Amit ₹5.00, due tomorrow",
+                "Rent: ₹15,000.00 is due today",
+                "Netflix: ₹199.00 is due tomorrow",
+                "HDFC bill: ₹2,500.50 is due tomorrow",
+                "Rahul owes you ₹6.00: Due today",
+                "Repay Amit ₹5.00: Due tomorrow",
             ),
             lines,
         )

@@ -27,9 +27,25 @@ class ReminderWorkerTest {
         try {
             val result = TestListenableWorkerBuilder<ReminderWorker>(app).build().doWork()
             assertEquals(ListenableWorker.Result.success(), result)
-            val texts = app.getSystemService(NotificationManager::class.java).activeNotifications
-                .map { it.notification.extras.getCharSequence("android.bigText").toString() }
-            assertTrue(texts.toString(), texts.any { "Test bill" in it && "due tomorrow" in it })
+            // Android posts asynchronously, so give it a moment to appear.
+            var texts = emptyList<String>()
+            for (attempt in 1..50) {
+                texts = app.getSystemService(NotificationManager::class.java).activeNotifications
+                    .filter { it.tag?.contains(sub.id) == true }
+                    .map { "${it.notification.extras.getCharSequence("android.title")} ${it.notification.extras.getCharSequence("android.bigText")} ${it.notification.actions?.firstOrNull()?.title}" }
+                if (texts.isNotEmpty()) break
+                kotlinx.coroutines.delay(100)
+            }
+            assertTrue(texts.toString(), texts.any { "Test bill" in it && "due tomorrow" in it && "Mark as paid" in it })
+
+            // "Mark as paid": moves the due date once; a second tap must not pay the next bill too.
+            val dao = app.db.subscriptions()
+            val today = LocalDate.now().toEpochDay()
+            assertEquals("Test bill marked as paid.", payReminder(dao, sub.id, sub.nextDueDate, today))
+            val paid = dao.currentEntry(sub.id)
+            assertTrue(paid!!.nextDueDate > sub.nextDueDate)
+            assertEquals("Test bill is already marked as paid.", payReminder(dao, sub.id, sub.nextDueDate, today))
+            assertEquals(paid, dao.currentEntry(sub.id))
         } finally {
             // Leave the user's data as it was.
             app.db.openHelper.writableDatabase.execSQL("DELETE FROM subscriptions WHERE id = ?", arrayOf(sub.id))

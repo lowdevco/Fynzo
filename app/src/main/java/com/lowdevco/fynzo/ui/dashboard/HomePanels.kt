@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lowdevco.fynzo.R
 import com.lowdevco.fynzo.data.TxnRow
+import com.lowdevco.fynzo.ui.categories.CategoryBadge
 import com.lowdevco.fynzo.data.TxnType
 import com.lowdevco.fynzo.data.formatAmount
 import com.lowdevco.fynzo.ui.appCurrency
@@ -59,6 +60,9 @@ internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val green = MaterialTheme.colorScheme.primary
     val currency = appCurrency
+    val shownBalance = com.lowdevco.fynzo.ui.animatedAmount(balance)
+    val shownIncome = com.lowdevco.fynzo.ui.animatedAmount(month.income)
+    val shownExpense = com.lowdevco.fynzo.ui.animatedAmount(month.expense)
     fun display(value: Long) = if (hidden) "••••••" else formatAmount(value, currency)
     val gradient = if (dark) listOf(Color(0xFF165632), Color(0xFF01371F))
         else listOf(Color(0xFFE6F8EF), Color(0xFFD2F9E0))
@@ -79,7 +83,7 @@ internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit
         Column(Modifier.padding(horizontal = 18.dp, vertical = 15.dp)) {
             Text("Total balance", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Money(display(balance), 32, Modifier.weight(1f, fill = false))
+                Money(display(shownBalance), 32, Modifier.weight(1f, fill = false))
                 IconButton(onClick = onToggleHidden) {
                     Icon(painterResource(R.drawable.ic_eye), if (hidden) "Show balance" else "Hide balance", Modifier.size(21.dp))
                     if (hidden) Canvas(Modifier.size(20.dp)) {
@@ -96,7 +100,7 @@ internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit
                             Modifier.size(22.dp), tint = if (income) green else if (dark) Color(0xFFFF8077) else Color(0xFFDC4439))
                         Column(Modifier.padding(start = 6.dp)) {
                             Text(if (income) "Income" else "Expenses", style = MaterialTheme.typography.bodySmall)
-                            Money(display(if (income) month.income else month.expense), 17)
+                            Money(display(if (income) shownIncome else shownExpense), 17)
                         }
                     }
                 }
@@ -105,7 +109,6 @@ internal fun BalancePanel(balance: Long, month: MonthTotal, accounts: () -> Unit
     }
 }
 
-private val palette = listOf(Color(0xFF00A746), Color(0xFF96EEB1), Color(0xFFFFBE8C), Color(0xFFBBA6FF))
 private val monthLabel = DateTimeFormatter.ofPattern("MMMM")
 private val dateLabel = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
@@ -118,6 +121,7 @@ internal fun SpendingPanel(rows: List<TxnRow>, months: List<MonthTotal>, open: (
     val categories = remember(rows, month) { spendingByCategory(rows, month, top = 3).filter { it.total > 0 } }
     val total = categories.sumOf { it.total }
     val colors = MaterialTheme.colorScheme
+    val palette = categories.map { com.lowdevco.fynzo.ui.categories.categoryTint(it.color) }
     Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainer,
         border = com.lowdevco.fynzo.ui.fynzoCardBorder()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -130,12 +134,8 @@ internal fun SpendingPanel(rows: List<TxnRow>, months: List<MonthTotal>, open: (
                         Text(month.format(monthLabel), color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
                         Icon(Icons.Filled.KeyboardArrowDown, "Choose month", Modifier.size(18.dp), tint = colors.onSurface)
                     }
-                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                        months.indices.reversed().forEach { i ->
-                            DropdownMenuItem(text = { Text(months[i].month.format(DateTimeFormatter.ofPattern("MMMM yyyy"))) },
-                                onClick = { selected = i; expanded = false })
-                        }
-                    }
+                    com.lowdevco.fynzo.ui.FynzoMenu(expanded, { expanded = false }, months.indices.reversed().toList(), selected,
+                        { months[it].month.format(DateTimeFormatter.ofPattern("MMMM yyyy")) }, { selected = it })
                 }
             }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -205,7 +205,8 @@ internal fun RecentActivity(rows: List<TxnRow>, viewAll: () -> Unit) {
             val icon = if (transfer) R.drawable.ic_activity else if (income) R.drawable.ic_wallet else R.drawable.ic_bag
             if (index > 0) HorizontalDivider(color = colors.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(icon), null, Modifier.size(40.dp).background(colors.primaryContainer,
+                if (!transfer && row.categoryColor != null) CategoryBadge(row.categoryColor, row.categoryIcon, txn.categoryId)
+                else Icon(painterResource(icon), null, Modifier.size(40.dp).background(colors.primaryContainer,
                     RoundedCornerShape(12.dp)).padding(9.dp), tint = colors.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(txn.note.ifBlank { if (transfer) "Transfer" else row.categoryName ?: row.accountName },

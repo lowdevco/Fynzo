@@ -3,7 +3,7 @@ package com.lowdevco.fynzo.ui.stats
 import com.lowdevco.fynzo.data.TxnRow
 import com.lowdevco.fynzo.data.TxnType
 
-data class CategoryStat(val name: String, val color: Int?, val total: Long, val count: Int)
+data class CategoryStat(val name: String, val color: Int?, val total: Long, val count: Int, val id: String? = null, val icon: String? = null)
 
 /** Income and spending for a period. Transfers (jars, FDs, card payments) are left out. */
 data class PeriodStats(
@@ -28,7 +28,7 @@ fun periodStats(rows: List<TxnRow>, days: Int): PeriodStats {
         expense = expenses.sumOf { it.txn.amount },
         days = days,
         categories = expenses.groupBy { it.txn.categoryId }
-            .map { (_, l) -> CategoryStat(l[0].categoryName ?: "Uncategorised", l[0].categoryColor, l.sumOf { it.txn.amount }, l.size) }
+            .map { (_, l) -> CategoryStat(l[0].categoryName ?: "Uncategorised", l[0].categoryColor, l.sumOf { it.txn.amount }, l.size, l[0].txn.categoryId, l[0].categoryIcon) }
             .sortedByDescending { it.total },
         accounts = expenses.groupBy { it.txn.accountId }.map { (_, l) -> l[0].accountName to l.sumOf { it.txn.amount } }.sortedByDescending { it.second },
         biggest = expenses.sortedByDescending { it.txn.amount }.take(5),

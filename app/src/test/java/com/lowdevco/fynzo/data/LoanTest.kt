@@ -41,7 +41,7 @@ class LoanTest {
         val paidOff = listOf(emi).cappedByLoans(listOf(AccountWithBalance(loan, 0)))
         assertEquals(0, paidOff.single().remaining)
         assertEquals(emptyList<Upcoming>(), upcomingItems(day(2027, 1, 1), day(2027, 12, 31), listOf(emi),
-            listOf(AccountWithBalance(loan, 0)), emptyList(), emptyList()) { it.toString() })
+            listOf(AccountWithBalance(loan, 0)), emptyList(), emptyList(), emptyList()) { it.toString() })
     }
 
     @Test fun overpaidLoanRaisesNetWorth() {

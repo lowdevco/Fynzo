@@ -25,8 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -89,7 +87,9 @@ import com.lowdevco.fynzo.ui.DayFormat
 import com.lowdevco.fynzo.ui.DropdownField
 import com.lowdevco.fynzo.ui.MonthSwitcher
 import com.lowdevco.fynzo.ui.appCurrency
-import com.lowdevco.fynzo.ui.categories.ColorDot
+import com.lowdevco.fynzo.ui.AccountBadge
+import com.lowdevco.fynzo.ui.FynzoMenu
+import com.lowdevco.fynzo.ui.categories.CategoryBadge
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -240,19 +240,19 @@ fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccoun
                     // Compact filter pills
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterPill(
-                            label = accounts.find { it.id == accountFilter }?.name ?: "All accounts",
-                            active = accountFilter != null,
+                            selected = accounts.find { it.id == accountFilter },
                             options = listOf<Account?>(null) + accounts,
                             optionLabel = { it?.name ?: "All accounts" },
                             onSelect = { vm.accountFilter.value = it?.id },
+                            optionIcon = { AccountBadge(it) },
                             modifier = Modifier.weight(1f),
                         )
                         FilterPill(
-                            label = categories.find { it.id == categoryFilter }?.displayName() ?: "All categories",
-                            active = categoryFilter != null,
+                            selected = categories.find { it.id == categoryFilter },
                             options = listOf<Category?>(null) + categories,
                             optionLabel = { it?.displayName() ?: "All categories" },
                             onSelect = { vm.categoryFilter.value = it?.id },
+                            optionIcon = { CategoryBadge(it) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -281,7 +281,15 @@ fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccoun
             }
             when {
                 filtered == null -> item { com.lowdevco.fynzo.ui.LoadingPanel() }
-                filtered.isEmpty() -> item { EmptyPanel("No matching transactions", "Try another month or filter, or tap + to record a transaction.", R.drawable.ic_activity) }
+                filtered.isEmpty() -> item {
+                    if (search.isNotBlank() || typeFilter != 0 || accountFilter != null || categoryFilter != null) {
+                        EmptyPanel("No matching transactions", "Nothing this month fits your search and filters.", R.drawable.ic_activity, "Clear filters") {
+                            search = ""; typeFilter = 0; vm.accountFilter.value = null; vm.categoryFilter.value = null
+                        }
+                    } else {
+                        EmptyPanel("Nothing recorded this month", "Add what you spend and earn to see where your money goes.", R.drawable.ic_activity, "Add a transaction", ::startNew)
+                    }
+                }
                 else -> {
                     val todayEpoch = LocalDate.now().toEpochDay()
                     filtered.groupBy { it.txn.date }.forEach { (day, dayRows) ->
@@ -326,6 +334,11 @@ fun TransactionsScreen(addRequest: Int = 0, onHandled: () -> Unit = {}, onAccoun
                 TxnType.TRANSFER -> "Transfer"
             },
             badgeColor = if (income) IncomeGreen else if (transfer) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            icon = {
+                if (!transfer && row.categoryColor != null) CategoryBadge(row.categoryColor, row.categoryIcon, t.categoryId, 56.dp)
+                else com.lowdevco.fynzo.ui.categories.IconBadge(
+                    painterResource(if (transfer) R.drawable.ic_activity else if (income) R.drawable.ic_wallet else R.drawable.ic_bag), IncomeGreen, 56.dp)
+            },
             details = listOf(
                 "Category" to if (transfer) "Transfer" else row.categoryName ?: "Uncategorised",
                 (if (transfer) "From" else "Account") to row.accountName,
@@ -388,14 +401,15 @@ private fun CashflowCell(label: String, value: String, color: Color, modifier: M
 
 @Composable
 private fun <T> FilterPill(
-    label: String,
-    active: Boolean,
+    selected: T,
     options: List<T>,
     optionLabel: (T) -> String,
     onSelect: (T) -> Unit,
+    optionIcon: @Composable (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val active = selected != null
     val colors = MaterialTheme.colorScheme
     Box(modifier) {
         Surface(
@@ -409,7 +423,7 @@ private fun <T> FilterPill(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    label,
+                    optionLabel(selected),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (active) colors.primary else colors.onSurface,
@@ -419,11 +433,7 @@ private fun <T> FilterPill(
                 Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { opt ->
-                DropdownMenuItem(text = { Text(optionLabel(opt)) }, onClick = { onSelect(opt); expanded = false })
-            }
-        }
+        FynzoMenu(expanded, { expanded = false }, options, selected, optionLabel, onSelect, optionIcon = optionIcon)
     }
 }
 
@@ -440,7 +450,8 @@ private fun TxnItem(row: TxnRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
+        if (!transfer && row.categoryColor != null) CategoryBadge(row.categoryColor, row.categoryIcon, t.categoryId)
+        else Icon(
             painterResource(icon),
             null,
             Modifier.size(40.dp).background(colors.primaryContainer, RoundedCornerShape(12.dp)).padding(9.dp),
@@ -557,7 +568,7 @@ private fun TxnDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            Segments(listOf("Expense", "Income", "Transfer"), type.ordinal) { type = TxnType.entries[it] }
+            Segments(listOf("Income", "Expense", "Transfer"), type.ordinal) { type = TxnType.entries[it] }
             OutlinedTextField(
                 amountText, { amountText = it },
                 label = { Text("Amount") },
@@ -579,6 +590,7 @@ private fun TxnDialog(
                 selected = account,
                 optionLabel = { it?.displayName() ?: "Choose account" },
                 onSelect = { if (it != null) accountId = it.id },
+                optionIcon = { AccountBadge(it) },
             )
             if (type == TxnType.TRANSFER) {
                 DropdownField(
@@ -587,6 +599,7 @@ private fun TxnDialog(
                     selected = accounts.find { it.id == toAccountId && it.id != account?.id },
                     optionLabel = { it?.displayName() ?: "Choose account" },
                     onSelect = { if (it != null) toAccountId = it.id },
+                    optionIcon = { AccountBadge(it) },
                 )
             } else {
                 DropdownField(
@@ -595,6 +608,7 @@ private fun TxnDialog(
                     selected = category,
                     optionLabel = { it?.name ?: "Uncategorised" },
                     onSelect = { categoryId = it?.id; categoryTouched = true },
+                    optionIcon = { CategoryBadge(it) },
                 )
             }
             DateField("Date", date, { if (it != null) date = it })

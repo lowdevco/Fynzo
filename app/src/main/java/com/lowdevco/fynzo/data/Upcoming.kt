@@ -16,6 +16,7 @@ data class Upcoming(
 /**
  * Everything due from today to [until]: recurring bills/income/EMIs (each occurrence), card bills,
  * lend/borrow due dates, FD maturities and jar deadlines. Overdue items are shown on today.
+ * [recentTxns]: the last 62 days, to tell which card bills are paid (see [cardBills]).
  */
 fun upcomingItems(
     today: Long,
@@ -24,6 +25,7 @@ fun upcomingItems(
     accounts: List<AccountWithBalance>,
     debts: List<DebtRow>,
     fdFlows: List<Txn>,
+    recentTxns: List<Txn>,
     money: (Long) -> String,
 ): List<Upcoming> {
     val items = mutableListOf<Upcoming>()
@@ -60,10 +62,9 @@ fun upcomingItems(
     }
     for (a in accounts) {
         val acc = a.account
-        if (acc.type == AccountType.CREDIT && acc.dueDay != null && a.balance < 0) {
-            val due = nextCardDueDate(acc.dueDay, today)
+        for ((due, amount) in cardBills(a, recentTxns, today)) {
             // Paying the card moves money bank -> card: the debt is already inside your total balance.
-            if (due <= until) items += Upcoming(due, "${acc.name} bill", "Credit card · pay with a transfer from your bank", a.balance, affectsBalance = false)
+            if (due <= until) items += Upcoming(maxOf(due, today), "${acc.name} bill", "Credit card · pay with a transfer from your bank", -amount, affectsBalance = false, overdue = due < today)
         }
         // A matured FD still holding money stays on today, overdue, until it is closed.
         if (acc.type == AccountType.FD && a.balance > 0 && acc.maturityDate != null && acc.maturityDate <= until) {

@@ -3,4 +3,8 @@
     <string name="shortcut_add">Add transaction</string>
     <string name="widget_label">+ Add expense</string>
     <string name="widget_description">Add a transaction in one tap</string>
+    <string name="widget_spent">Spent this month</string>
+    <string name="widget_next_bill">Next bill</string>
+    <string name="widget_summary_label">Spending and next bill</string>
+    <string name="widget_summary_description">This month\'s spending and your next bill</string>
 </resources>

@@ -43,15 +43,15 @@ class SyncMergeTest {
     }
 
     @Test fun olderPhoneEditKeepsNewerColumns() = runBlocking {
-        phoneA.accounts().upsert(Account(id = "loan", name = "Loan", type = AccountType.LOAN, openingBalance = -50_000, loanTotal = 120_000, updatedAt = 1))
+        phoneA.accounts().upsert(Account(id = "loan", name = "Loan", type = AccountType.LOAN, openingBalance = -50_000, loanTotal = 120_000, color = 7, updatedAt = 1))
         // A v6 phone renames it later; its snapshot has no loanTotal column.
         val old = org.json.JSONObject(exportBackup(phoneA)).put("schemaVersion", 6)
         val row = old.getJSONObject("tables").getJSONArray("accounts").getJSONObject(0)
-        row.remove("loanTotal"); row.remove("loanMonths")
+        row.remove("loanTotal"); row.remove("loanMonths"); row.remove("color")
         row.put("name", "Home loan").put("updatedAt", 5)
         mergeSnapshot(phoneA, old.toString())
         val loan = phoneA.accounts().observeWithBalance().first().single().account
-        assertEquals(listOf<Any?>("Home loan", 120_000L), listOf(loan.name, loan.loanTotal))
+        assertEquals(listOf<Any?>("Home loan", 120_000L, 7), listOf(loan.name, loan.loanTotal, loan.color))
     }
 
     @Test fun twoPhonesConverge() = runBlocking {

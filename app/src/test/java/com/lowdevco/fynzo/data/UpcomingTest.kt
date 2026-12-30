@@ -29,6 +29,7 @@ class UpcomingTest {
                 DebtRow(Debt(person = "Done", direction = DebtDirection.LENT, amount = 500, date = 0, dueDate = today), repaid = 500),
             ),
             fdFlows = emptyList(),
+            recentTxns = emptyList(),
             money = { "₹$it" },
         )
         assertEquals(
